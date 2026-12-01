@@ -1,0 +1,21 @@
+# Variables de entorno y secretos
+.env
+.env.local
+.env.*.local
+
+# Node / Frontend
+node_modules/
+web/dist/
+web/.vite/
+*.log
+
+# Python / Pipelines
+__pycache__/
+*.pyc
+.venv/
+venv/
+pipelines/**/.pytest_cache/
+
+# Sistema y editores
+.DS_Store
+Thumbs.db
