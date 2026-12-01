@@ -1,49 +1,57 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
+  AlertCircle,
   BookOpen,
-  CheckCircle2,
-  Database as DatabaseIcon,
   Flame,
   Loader2,
+  LogOut,
+  Moon,
   RefreshCw,
+  Sun,
 } from 'lucide-react';
-import { isSupabaseConfigured, supabase } from './lib/supabase';
+import { LoginView, useAuth } from './features/auth';
 import type { Tema, TemaBloque } from './lib/database.types';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
+import { useTheme } from './lib/theme';
 
-const BLOQUE_LABELS: Record<TemaBloque, { title: string; badgeClass: string }> = {
+const BLOQUE_META: Record<
+  TemaBloque,
+  { codigo: string; titulo: string; corto: string }
+> = {
   legislacion: {
-    title: 'Bloque I · Legislación',
-    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    codigo: 'Bloque I',
+    titulo: 'Legislación',
+    corto: 'Legislación',
   },
   tecnico: {
-    title: 'Bloque II · Técnico',
-    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+    codigo: 'Bloque II',
+    titulo: 'Técnico',
+    corto: 'Técnico',
   },
   operativo: {
-    title: 'Bloque III · Operativo',
-    badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    codigo: 'Bloque III',
+    titulo: 'Operativo',
+    corto: 'Operativo',
   },
 };
 
 const BLOQUE_ORDER: TemaBloque[] = ['legislacion', 'tecnico', 'operativo'];
 
+type BloqueFilter = 'todos' | TemaBloque;
+
 type LoadState =
-  | { status: 'unconfigured' }
   | { status: 'loading' }
   | { status: 'error'; message: string }
   | { status: 'ready'; temas: Tema[] };
 
 export default function App() {
-  const [state, setState] = useState<LoadState>(
-    isSupabaseConfigured ? { status: 'loading' } : { status: 'unconfigured' }
-  );
+  const { theme, toggleTheme } = useTheme();
+  const auth = useAuth();
+  const [bloqueActivo, setBloqueActivo] = useState<BloqueFilter>('todos');
+  const [state, setState] = useState<LoadState>({ status: 'loading' });
 
-  const fetchTemas = async () => {
-    if (!isSupabaseConfigured) {
-      setState({ status: 'unconfigured' });
-      return;
-    }
+  const fetchTemas = useCallback(async () => {
+    if (!isSupabaseConfigured || !auth.session) return;
 
     setState({ status: 'loading' });
     const { data, error } = await supabase
@@ -57,159 +65,253 @@ export default function App() {
     }
 
     setState({ status: 'ready', temas: data ?? [] });
-  };
+  }, [auth.session]);
 
   useEffect(() => {
+    if (!auth.session) return;
     void fetchTemas();
-  }, []);
+  }, [auth.session, fetchTemas]);
+
+  const countsByBloque = useMemo(() => {
+    const counts: Record<TemaBloque, number> = {
+      legislacion: 0,
+      tecnico: 0,
+      operativo: 0,
+    };
+    if (state.status !== 'ready') return counts;
+    for (const tema of state.temas) {
+      counts[tema.bloque] += 1;
+    }
+    return counts;
+  }, [state]);
+
+  const visibleBloques = useMemo(
+    () =>
+      bloqueActivo === 'todos'
+        ? BLOQUE_ORDER
+        : BLOQUE_ORDER.filter((b) => b === bloqueActivo),
+    [bloqueActivo]
+  );
+
+  if (auth.loading) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-canvas text-ink-secondary">
+        <div className="flex items-center gap-2.5 text-sm">
+          <Loader2 className="h-4 w-4 animate-spin text-accent" strokeWidth={1.75} />
+          <span>Cargando sesión...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!auth.session) {
+    return <LoginView theme={theme} onToggleTheme={toggleTheme} />;
+  }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-600/20 text-rose-400 ring-1 ring-rose-500/40">
-              <Flame className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-lg font-semibold tracking-tight text-white">
-                BCM-OS
-              </h1>
-              <p className="text-xs text-slate-400">
-                Bomberos Comunidad de Madrid · Base del Sistema (T1.1)
-              </p>
-            </div>
+    <div className="min-h-dvh bg-canvas text-ink">
+      <header className="sticky top-0 z-20 border-b border-edge bg-surface pt-[env(safe-area-inset-top)]">
+        <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Flame className="h-4 w-4 shrink-0 text-accent" strokeWidth={1.75} />
+            <span className="text-sm font-semibold tracking-tight text-ink">
+              BCM-OS
+            </span>
+            <span className="hidden text-xs text-ink-muted sm:inline">
+              · Bomberos Comunidad de Madrid
+            </span>
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-3 py-1 text-xs text-slate-300">
-              <DatabaseIcon className="h-3.5 w-3.5 text-emerald-400" />
-              Supabase:{' '}
-              {state.status === 'ready'
-                ? `${state.temas.length}/35 temas`
-                : state.status === 'unconfigured'
-                  ? 'Sin configurar'
-                  : state.status === 'loading'
-                    ? 'Conectando...'
-                    : 'Error'}
-            </span>
-
-            {isSupabaseConfigured && (
-              <button
-                type="button"
-                onClick={() => void fetchTemas()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Recargar
-              </button>
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            {state.status === 'ready' && (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-edge bg-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary tabular-nums">
+                <BookOpen className="h-3.5 w-3.5 text-ink-muted" strokeWidth={1.75} />
+                {state.temas.length}/35
+              </span>
             )}
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={
+                theme === 'light'
+                  ? 'Activar modo oscuro'
+                  : 'Activar modo claro'
+              }
+              title={theme === 'light' ? 'Modo oscuro' : 'Modo claro'}
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-transparent text-ink-secondary transition-colors hover:border-edge hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+            >
+              {theme === 'light' ? (
+                <Moon className="h-4 w-4" strokeWidth={1.75} />
+              ) : (
+                <Sun className="h-4 w-4" strokeWidth={1.75} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void auth.signOut()}
+              disabled={auth.signingOut}
+              aria-label="Cerrar sesión"
+              title="Cerrar sesión"
+              className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md border border-edge bg-surface px-3 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:opacity-50"
+            >
+              {auth.signingOut ? (
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+              ) : (
+                <LogOut className="h-4 w-4" strokeWidth={1.75} />
+              )}
+              <span className="hidden sm:inline">Cerrar sesión</span>
+            </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-6 py-8">
-        {state.status === 'unconfigured' && (
-          <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-6">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
-              <div className="space-y-2">
-                <h2 className="text-base font-semibold text-amber-200">
-                  Faltan credenciales de Supabase en el entorno
-                </h2>
-                <p className="text-sm text-amber-100/80">
-                  Copia <code className="rounded bg-slate-900/80 px-1.5 py-0.5">.env.example</code> a{' '}
-                  <code className="rounded bg-slate-900/80 px-1.5 py-0.5">.env</code> en la raíz del
-                  repositorio y define{' '}
-                  <code className="rounded bg-slate-900/80 px-1.5 py-0.5">VITE_SUPABASE_URL</code> y{' '}
-                  <code className="rounded bg-slate-900/80 px-1.5 py-0.5">
-                    VITE_SUPABASE_ANON_KEY
-                  </code>{' '}
-                  para verificar la lectura de los 35 temas desde Supabase.
-                </p>
-              </div>
-            </div>
+      <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
+        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="space-y-1">
+            <h1 className="text-xl font-semibold tracking-tight text-ink sm:text-2xl">
+              Temario oficial
+            </h1>
+            <p className="text-sm text-ink-secondary">
+              Bombero Especialista Conductor · 35 temas estructurados por bloque.
+            </p>
           </div>
-        )}
+
+          <button
+            type="button"
+            onClick={() => void fetchTemas()}
+            disabled={state.status === 'loading'}
+            className="inline-flex min-h-11 items-center justify-center gap-2 self-start rounded-md border border-edge bg-surface px-3.5 text-sm font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:opacity-50 sm:self-auto"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${state.status === 'loading' ? 'animate-spin' : ''}`}
+              strokeWidth={1.75}
+            />
+            Actualizar
+          </button>
+        </div>
 
         {state.status === 'loading' && (
-          <div className="flex items-center justify-center gap-3 rounded-2xl border border-slate-800 bg-slate-900/50 py-16 text-slate-300">
-            <Loader2 className="h-5 w-5 animate-spin text-rose-400" />
-            <span className="text-sm">Consultando tabla `temas` en Supabase...</span>
+          <div className="flex items-center justify-center gap-2.5 rounded-lg border border-edge bg-surface py-16 text-sm text-ink-secondary">
+            <Loader2 className="h-4 w-4 animate-spin text-accent" strokeWidth={1.75} />
+            <span>Cargando temas desde Supabase...</span>
           </div>
         )}
 
         {state.status === 'error' && (
-          <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
-              <div className="space-y-1">
-                <h2 className="text-base font-semibold text-rose-200">
-                  Error al leer `temas` desde Supabase
-                </h2>
-                <p className="text-sm text-rose-100/80">{state.message}</p>
-              </div>
+          <div
+            role="alert"
+            className="flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.75} />
+            <div className="space-y-1">
+              <p className="font-medium">No se pudo leer la tabla temas</p>
+              <p className="text-xs opacity-90">{state.message}</p>
             </div>
           </div>
         )}
 
         {state.status === 'ready' && (
-          <div className="space-y-8">
-            <div className="flex items-center justify-between rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-5 py-4">
-              <div className="flex items-center gap-3">
-                <CheckCircle2 className="h-5 w-5 text-emerald-400" />
-                <div>
-                  <p className="text-sm font-medium text-emerald-200">
-                    Conexión con Supabase verificada
-                  </p>
-                  <p className="text-xs text-emerald-100/75">
-                    Leídos {state.temas.length} registros de la tabla{' '}
-                    <code className="rounded bg-slate-900/60 px-1">temas</code>.
-                  </p>
-                </div>
+          <div className="space-y-6">
+            <nav
+              aria-label="Filtrar por bloque"
+              className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:px-0 sm:pb-0"
+            >
+              <button
+                type="button"
+                onClick={() => setBloqueActivo('todos')}
+                className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-canvas ${
+                  bloqueActivo === 'todos'
+                    ? 'border-ink bg-ink text-canvas'
+                    : 'border-edge bg-surface text-ink-secondary hover:border-edge-strong hover:text-ink'
+                }`}
+              >
+                <span>Todos</span>
+                <span className="font-mono text-xs tabular-nums opacity-75">
+                  {state.temas.length}
+                </span>
+              </button>
+
+              {BLOQUE_ORDER.map((bloque) => {
+                const active = bloqueActivo === bloque;
+                return (
+                  <button
+                    key={bloque}
+                    type="button"
+                    onClick={() => setBloqueActivo(bloque)}
+                    className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-canvas ${
+                      active
+                        ? 'border-ink bg-ink text-canvas'
+                        : 'border-edge bg-surface text-ink-secondary hover:border-edge-strong hover:text-ink'
+                    }`}
+                  >
+                    <span>{BLOQUE_META[bloque].corto}</span>
+                    <span className="font-mono text-xs tabular-nums opacity-75">
+                      {countsByBloque[bloque]}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {state.temas.length === 0 ? (
+              <div className="rounded-lg border border-edge bg-surface p-6 text-sm text-ink-secondary">
+                No hay registros en la tabla{' '}
+                <code className="font-mono text-xs text-ink">temas</code>. Ejecuta{' '}
+                <code className="font-mono text-xs text-ink">docs/DATABASE.sql</code>{' '}
+                en Supabase para cargar los 35 temas oficiales.
               </div>
-              <BookOpen className="h-5 w-5 text-emerald-400/80" />
-            </div>
+            ) : (
+              <div className="space-y-8">
+                {visibleBloques.map((bloque) => {
+                  const temasBloque = state.temas.filter(
+                    (t) => t.bloque === bloque
+                  );
+                  const meta = BLOQUE_META[bloque];
 
-            {BLOQUE_ORDER.map((bloque) => {
-              const temasBloque = state.temas.filter((t) => t.bloque === bloque);
-              const meta = BLOQUE_LABELS[bloque];
-              return (
-                <section key={bloque} className="space-y-3">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${meta.badgeClass}`}
-                    >
-                      {meta.title}
-                    </span>
-                    <span className="text-xs text-slate-400">
-                      {temasBloque.length} temas
-                    </span>
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {temasBloque.map((tema) => (
-                      <article
-                        key={tema.id}
-                        className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 transition hover:border-slate-700"
-                      >
-                        <div className="mb-1.5 flex items-center justify-between">
-                          <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Tema {String(tema.id).padStart(2, '0')}
-                          </span>
-                          <span className="text-xs text-slate-500">
-                            v{tema.version_pdf ?? '2026'}
+                  return (
+                    <section key={bloque} className="space-y-2.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div className="flex items-baseline gap-2">
+                          <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                            {meta.codigo}
+                          </h2>
+                          <span className="text-sm font-semibold text-ink">
+                            {meta.titulo}
                           </span>
                         </div>
-                        <h3 className="text-sm font-medium text-slate-100">
-                          {tema.titulo}
-                        </h3>
-                      </article>
-                    ))}
-                  </div>
-                </section>
-              );
-            })}
+                        <span className="font-mono text-xs text-ink-muted tabular-nums">
+                          {temasBloque.length} temas
+                        </span>
+                      </div>
+
+                      <ol className="divide-y divide-edge overflow-hidden rounded-lg border border-edge bg-surface">
+                        {temasBloque.map((tema) => (
+                          <li
+                            key={tema.id}
+                            className="flex min-h-12 items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-subtle"
+                          >
+                            <div className="flex min-w-0 items-baseline gap-3.5">
+                              <span className="w-6 shrink-0 font-mono text-xs font-medium text-ink-muted tabular-nums">
+                                {String(tema.id).padStart(2, '0')}
+                              </span>
+                              <span className="text-sm font-medium leading-snug text-ink sm:text-[15px]">
+                                {tema.titulo}
+                              </span>
+                            </div>
+
+                            <span className="shrink-0 font-mono text-xs text-ink-muted tabular-nums">
+                              v{tema.version_pdf ?? '2026'}
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    </section>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </main>
