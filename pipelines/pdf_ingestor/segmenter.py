@@ -35,12 +35,16 @@ NUMBERED_HEADING_RE = re.compile(
 )
 
 # Patrones de estructura legislativa (BOE / BOCM)
+LEGAL_LAW_BANNER_RE = re.compile(
+    r"^(?:Real\s+Decreto(?:\s+Legislativo)?|Decreto(?:\s+Legislativo)?|Ley(?:\s+Org[aá]nica)?)\s+\d+/\d{4}\s*,\s*de\s+\d{1,2}\s+de\s+",
+    re.IGNORECASE,
+)
 LEGAL_TITULO_RE = re.compile(
-    r"^T[IÍ]TULO\s+(PRELIMINAR|[IVXLCDM]+)(?:\s*[:.\-–]\s*(.*))?$",
+    r"^T[IÍ]TULO\s+(PRELIMINAR|[IVXLCDMil1|N]{1,6})(?:\s*[:.\-–]\s*(.*))?$",
     re.IGNORECASE,
 )
 LEGAL_CAPITULO_RE = re.compile(
-    r"^CAP[IÍ]TULO\s+(PRELIMINAR|[IVXLCDM]+|\d+)(?:\s*[:.\-–]\s*(.*))?$",
+    r"^CAP[IÍ]TULO\s+(PRELIMINAR|[IVXLCDMil1|N]{1,6}|\d{1,2})(?:\s*[:.\-–]\s*(.*))?$",
     re.IGNORECASE,
 )
 LEGAL_SECCION_RE = re.compile(
@@ -91,6 +95,8 @@ class _TypographyProfile:
     body_size: float
     body_font_family: str
     body_color: int
+    heading_font_family: Optional[str] = None
+    heading_color: Optional[int] = None
 
 
 @dataclass
@@ -146,7 +152,7 @@ def parse_tema_pdf(
         mode = "fallback"
         raw_sections = _segment_fallback(clean_lines, profile, pdf_toc, pdf_path.stem)
 
-    # Garantizar códigos jerárquicos únicos para el constraint `unique (tema_id, codigo_jerarquico)`
+    # Garantizar códigos jerárquicos 100% únicos para el constraint `unique (tema_id, codigo_jerarquico)`
     raw_sections = _ensure_unique_codes(raw_sections)
 
     epigrafes: list[EpigrafeRecord] = []
@@ -186,11 +192,10 @@ def _font_family(font_name: str) -> str:
 
 
 def _analyze_typography(lines: list[PageLine]) -> _TypographyProfile:
-    """Estima la fuente, tamaño y color dominantes del texto de cuerpo."""
+    """Estima la tipografía del cuerpo y, si existe, la familia/color dominantes de los encabezados numerados."""
     if not lines:
         return _TypographyProfile(body_size=11.0, body_font_family="calibri", body_color=0)
 
-    # Ponderar por longitud de texto para representar el cuerpo real y no encabezados cortos
     size_weights: Counter[float] = Counter()
     family_weights: Counter[str] = Counter()
     color_weights: Counter[int] = Counter()
@@ -209,10 +214,41 @@ def _analyze_typography(lines: list[PageLine]) -> _TypographyProfile:
             family_weights[_font_family(ln.font_name)] += weight
             color_weights[ln.color] += weight
 
+    body_size = size_weights.most_common(1)[0][0]
+    body_family = family_weights.most_common(1)[0][0]
+    body_color = color_weights.most_common(1)[0][0]
+
+    # Detectar si el PDF utiliza un estilo de encabezado consistente distinto al cuerpo (ej. Cambria-Bold #4f81bd)
+    hd_families: Counter[str] = Counter()
+    hd_colors: Counter[int] = Counter()
+    for ln in lines:
+        m = NUMBERED_HEADING_RE.match(ln.text.strip())
+        if not m or not ln.is_bold:
+            continue
+        fam = _font_family(ln.font_name)
+        if fam != body_family or ln.color != body_color or ln.font_size >= body_size + 0.8:
+            if fam != body_family:
+                hd_families[fam] += 1
+            if ln.color != body_color:
+                hd_colors[ln.color] += 1
+
+    heading_family = (
+        hd_families.most_common(1)[0][0]
+        if hd_families and hd_families.most_common(1)[0][1] >= 3
+        else None
+    )
+    heading_color = (
+        hd_colors.most_common(1)[0][0]
+        if hd_colors and hd_colors.most_common(1)[0][1] >= 3
+        else None
+    )
+
     return _TypographyProfile(
-        body_size=size_weights.most_common(1)[0][0],
-        body_font_family=family_weights.most_common(1)[0][0],
-        body_color=color_weights.most_common(1)[0][0],
+        body_size=body_size,
+        body_font_family=body_family,
+        body_color=body_color,
+        heading_font_family=heading_family,
+        heading_color=heading_color,
     )
 
 
@@ -231,22 +267,23 @@ def _is_numbered_heading_line(
     code = m.group(1).strip(".")
     title = normalize_inline_spaces(m.group(2))
 
-    # Filtros anti-falsos positivos (fechas, referencias a leyes, medidas, frases largas)
+    # Filtros anti-falsos positivos
     if not title or len(title) > 180:
         return None
     if not re.search(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", title):
         return None
-    # Evitar "407/1992, ..." o "10 % ..." o "30 de abril..."
     if title.startswith(("/", "%", "€", "°", "º", "ª")):
         return None
-    if re.match(r"^(?:de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)|años|días|meses|horas|minutos|metros|km|bar|litros)\b", title, re.IGNORECASE):
+    if re.match(
+        r"^(?:de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)|años|días|meses|horas|minutos|metros|km|bar|litros)\b",
+        title,
+        re.IGNORECASE,
+    ):
         return None
-    # Evitar años como código de nivel 1
     first_num = int(code.split(".")[0])
     if first_num == 0 or first_num > 35:
         return None
 
-    # Evaluar señales tipográficas y estructurales
     fam = _font_family(ln.font_name)
     diff_family = fam != profile.body_font_family
     diff_color = ln.color != profile.body_color
@@ -254,22 +291,49 @@ def _is_numbered_heading_line(
     is_in_index = code in index_codes or code in expected_codes
     is_dotted = "." in code
 
-    # Evitar confundir párrafos numerados de cuerpo ("1. La Comunidad de Madrid prestará...")
     looks_like_sentence = title.endswith(".") and len(title) > 75
+    starts_lowercase = title[0].islower()
+
+    # Si el documento tiene un estilo claro de encabezados (ej. Cambria-Bold / #4f81bd en el temario oficial CBCM),
+    # exigir que el candidato coincida con ese estilo o sea claramente mayor que el cuerpo.
+    # Esto elimina falsos positivos de listas numeradas en negrita dentro del cuerpo (Calibri-Bold #002060).
+    has_distinct_doc_headings = (
+        profile.heading_font_family is not None or profile.heading_color is not None
+    )
+    if has_distinct_doc_headings:
+        matches_hd_family = (
+            profile.heading_font_family is not None and fam == profile.heading_font_family
+        )
+        matches_hd_color = (
+            profile.heading_color is not None and ln.color == profile.heading_color
+        )
+        if not (ln.is_bold and (matches_hd_family or matches_hd_color or larger)):
+            return None
+        if starts_lowercase:
+            return None
+        return code, title
+
+    # Para documentos sin fuente/color diferenciados para títulos (ej. CTE DB-SI):
+    if starts_lowercase or title.endswith(":"):
+        return None
 
     if is_dotted:
-        # Subniveles (1.1, 4.2.1, 4.2.7.1): basta con negrita/tipografía de encabezado o presencia en índice
-        has_heading_style = ln.is_bold and (larger or diff_family or diff_color or not looks_like_sentence)
-        if has_heading_style or (is_in_index and not looks_like_sentence):
+        has_heading_style = ln.is_bold and (
+            larger or diff_family or diff_color or not looks_like_sentence
+        )
+        if has_heading_style:
+            return code, title
+        if is_in_index and (ln.is_bold or larger) and not looks_like_sentence:
             return code, title
         return None
     else:
-        # Nivel 1 ("1 OBJETO Y ALCANCE", "4 ESTRUCTURA..."): exigir tipografía clara de título o estar en índice + negrita/mayúsculas
         is_all_caps = title == title.upper() and len(title) >= 4
-        strong_heading_style = ln.is_bold and (larger or diff_family or diff_color or is_all_caps)
+        strong_heading_style = ln.is_bold and (
+            larger or diff_family or diff_color or is_all_caps
+        )
         if strong_heading_style and not looks_like_sentence:
             return code, title
-        if is_in_index and ln.is_bold and not looks_like_sentence:
+        if is_in_index and ln.is_bold and (larger or is_all_caps) and not looks_like_sentence:
             return code, title
         return None
 
@@ -344,13 +408,31 @@ def _has_legal_structure(lines: list[PageLine]) -> bool:
             titulo_hits += 1
         elif LEGAL_CAPITULO_RE.match(txt) and len(txt) < 90:
             capitulo_hits += 1
-        elif LEGAL_ARTICULO_RE.match(txt) and ln.is_bold:
+        elif LEGAL_ARTICULO_RE.match(txt) and (ln.is_bold or ln.font_name == "OCR"):
             articulo_hits += 1
     return (titulo_hits >= 1 or capitulo_hits >= 2) and articulo_hits >= 2
 
 
+def _normalize_legal_roman(token: str) -> str:
+    """Corrige confusiones típicas de OCR/tipografía en numerales romanos tras TÍTULO/CAPÍTULO (ej. I1, Il, Ill, IN, Vil, X1, |)."""
+    raw = token.strip().rstrip(".ªº")
+    if raw.upper() == "PRELIMINAR":
+        return "PRELIMINAR"
+    if raw.isdigit():
+        return raw
+    # Corregir confusiones frecuentes antes de convertir a mayúsculas (l minúscula != L=50)
+    fixed = raw.replace("|", "I").replace("l", "I")
+    fixed_upper = fixed.upper()
+    if fixed_upper == "IN":
+        return "III"
+    # Reemplazar '1' por 'I' cuando acompaña letras romanas (ej. I1 -> II, X1 -> XI, VI1 -> VII)
+    if "1" in fixed_upper and any(ch in "IVX" for ch in fixed_upper):
+        fixed_upper = fixed_upper.replace("1", "I")
+    return fixed_upper
+
+
 def _roman_or_int(token: str) -> Optional[int]:
-    tok = token.strip().upper().rstrip(".ªº")
+    tok = _normalize_legal_roman(token).upper().rstrip(".ªº")
     if tok == "PRELIMINAR":
         return 0
     if tok.isdigit():
@@ -388,16 +470,79 @@ def _is_legal_subtitle_line(ln: PageLine, prev_ln: PageLine) -> bool:
         or LEGAL_DISPOSICION_RE.match(txt)
     ):
         return False
-    return ln.is_bold
+    return ln.is_bold or ln.font_name == "OCR"
 
 
-def _segment_legal(lines: list[PageLine]) -> list[_RawSection]:
-    """Segmenta PDFs legislativos BOE/BOCM por TÍTULO / CAPÍTULO / SECCIÓN / Disposiciones."""
+def _is_law_banner_start(ln: PageLine) -> bool:
+    """Detecta la portada/cabecera de una norma legal dentro de un PDF legislativo (single o multi-ley)."""
+    txt = ln.text.strip()
+    if not LEGAL_LAW_BANNER_RE.match(txt):
+        return False
+    # Excluir citas a otras leyes en cuerpo normal (10pt regular) o cabeceras pequeñas (< 10.5pt)
+    if ln.font_size >= 11.0 or (ln.is_bold and ln.is_italic and ln.font_size >= 10.5):
+        return True
+    return False
+
+
+def _detect_law_blocks(lines: list[PageLine]) -> list[tuple[Optional[str], int, list[PageLine]]]:
+    """Divide un PDF legislativo en bloques por norma si contiene más de una ley (ej. Tema 01 y Tema 02)."""
+    banner_starts: list[tuple[int, str, int]] = []  # (idx, title, page_num)
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        ln = lines[i]
+        if _is_law_banner_start(ln):
+            # Evitar duplicar si el título de la ley se repite inmediatamente en la misma página
+            if banner_starts and banner_starts[-1][2] == ln.page_num:
+                i += 1
+                continue
+            title_parts = [ln.text.strip()]
+            j = i + 1
+            prev = ln
+            while (
+                j < n
+                and lines[j].page_num == ln.page_num
+                and abs(lines[j].font_size - ln.font_size) <= 0.5
+                and (lines[j].y0 - prev.y0) <= 22.0
+                and not LEGAL_TITULO_RE.match(lines[j].text.strip())
+                and not LEGAL_CAPITULO_RE.match(lines[j].text.strip())
+                and not LEGAL_ARTICULO_RE.match(lines[j].text.strip())
+                and not lines[j].text.strip().startswith("«")
+                and len(" ".join(title_parts)) < 260
+            ):
+                title_parts.append(lines[j].text.strip())
+                prev = lines[j]
+                j += 1
+            full_law_title = normalize_inline_spaces(" ".join(title_parts)).rstrip(".")
+            banner_starts.append((i, full_law_title, ln.page_num))
+            i = j
+            continue
+        i += 1
+
+    if len(banner_starts) <= 1:
+        return [(None, lines[0].page_num if lines else 1, lines)]
+
+    blocks: list[tuple[Optional[str], int, list[PageLine]]] = []
+    for idx_b, (start_idx, law_title, page_num) in enumerate(banner_starts):
+        end_idx = banner_starts[idx_b + 1][0] if idx_b + 1 < len(banner_starts) else n
+        blocks.append((law_title, page_num, lines[start_idx:end_idx]))
+    return blocks
+
+
+def _segment_legal_single(
+    lines: list[PageLine],
+    code_prefix: str = "",
+) -> list[_RawSection]:
+    """Segmenta un bloque legislativo único por TÍTULO / CAPÍTULO / SECCIÓN / Disposiciones."""
     sections: list[_RawSection] = []
     current_titulo_code: Optional[str] = None
     current_capitulo_code: Optional[str] = None
     max_top_num = 0
     disposicion_group_active: Optional[str] = None
+
+    def fmt_code(local_code: str) -> str:
+        return f"{code_prefix}.{local_code}" if code_prefix else local_code
 
     i = 0
     n = len(lines)
@@ -409,14 +554,15 @@ def _segment_legal(lines: list[PageLine]) -> list[_RawSection]:
         # 1. TÍTULO PRELIMINAR / TÍTULO I..XX
         m_tit = LEGAL_TITULO_RE.match(txt)
         if m_tit and len(txt) < 120 and not ln.is_italic:
-            num = _roman_or_int(m_tit.group(1))
+            norm_tok = _normalize_legal_roman(m_tit.group(1))
+            num = _roman_or_int(norm_tok)
             if num is not None:
                 disposicion_group_active = None
                 current_capitulo_code = None
-                current_titulo_code = str(num)
+                current_titulo_code = fmt_code(str(num))
                 max_top_num = max(max_top_num, num)
 
-                header_label = f"TÍTULO {m_tit.group(1).upper()}"
+                header_label = f"TÍTULO {norm_tok}"
                 subtitle_parts: list[str] = []
                 if m_tit.group(2):
                     subtitle_parts.append(m_tit.group(2).strip())
@@ -447,16 +593,17 @@ def _segment_legal(lines: list[PageLine]) -> list[_RawSection]:
         # 2. CAPÍTULO I..XX
         m_cap = LEGAL_CAPITULO_RE.match(txt)
         if m_cap and len(txt) < 120 and not ln.is_italic:
-            num = _roman_or_int(m_cap.group(1))
+            norm_tok = _normalize_legal_roman(m_cap.group(1))
+            num = _roman_or_int(norm_tok)
             if num is not None:
                 disposicion_group_active = None
                 if current_titulo_code is not None:
                     current_capitulo_code = f"{current_titulo_code}.{num}"
                 else:
-                    current_capitulo_code = str(num)
+                    current_capitulo_code = fmt_code(str(num))
                     max_top_num = max(max_top_num, num)
 
-                header_label = f"CAPÍTULO {m_cap.group(1).upper()}"
+                header_label = f"CAPÍTULO {norm_tok}"
                 subtitle_parts = []
                 if m_cap.group(2):
                     subtitle_parts.append(m_cap.group(2).strip())
@@ -486,12 +633,12 @@ def _segment_legal(lines: list[PageLine]) -> list[_RawSection]:
 
         # 3. Sección 1.ª / Sección 2.ª ...
         m_sec = LEGAL_SECCION_RE.match(txt)
-        if m_sec and len(txt) < 140 and (ln.is_bold or ln.is_italic):
+        if m_sec and len(txt) < 140 and (ln.is_bold or ln.is_italic or ln.font_name == "OCR"):
             num = _roman_or_int(m_sec.group(1))
             if num is not None:
                 disposicion_group_active = None
                 parent = current_capitulo_code or current_titulo_code
-                sec_code = f"{parent}.{num}" if parent else str(num)
+                sec_code = f"{parent}.{num}" if parent else fmt_code(str(num))
                 sections.append(
                     _RawSection(
                         codigo=sec_code,
@@ -505,7 +652,7 @@ def _segment_legal(lines: list[PageLine]) -> list[_RawSection]:
 
         # 4. Disposiciones adicionales / transitorias / derogatorias / finales
         m_disp = LEGAL_DISPOSICION_RE.match(txt)
-        if m_disp and ln.is_bold:
+        if m_disp and (ln.is_bold or ln.font_name == "OCR"):
             kind = m_disp.group(1).lower()
             if disposicion_group_active != kind:
                 disposicion_group_active = kind
@@ -514,7 +661,7 @@ def _segment_legal(lines: list[PageLine]) -> list[_RawSection]:
                 max_top_num += 1
                 sections.append(
                     _RawSection(
-                        codigo=str(max_top_num),
+                        codigo=fmt_code(str(max_top_num)),
                         titulo=DISPOSICION_GROUP_TITLES[kind],
                         pagina_pdf=ln.page_num,
                         body_lines=[ln],
@@ -528,6 +675,29 @@ def _segment_legal(lines: list[PageLine]) -> list[_RawSection]:
         i += 1
 
     return sections
+
+
+def _segment_legal(lines: list[PageLine]) -> list[_RawSection]:
+    """Segmenta PDFs legislativos BOE/BOCM (soportando tanto norma única como varias leyes concatenadas)."""
+    law_blocks = _detect_law_blocks(lines)
+    if len(law_blocks) == 1:
+        return _segment_legal_single(law_blocks[0][2], code_prefix="")
+
+    all_sections: list[_RawSection] = []
+    for law_idx, (law_title, page_num, block_lines) in enumerate(law_blocks, start=1):
+        prefix = str(law_idx)
+        sub_sections = _segment_legal_single(block_lines, code_prefix=prefix)
+        # Añadir nodo raíz por cada norma del tema multi-ley (conserva el título de la ley y permite emparejar correcciones por norma)
+        all_sections.append(
+            _RawSection(
+                codigo=prefix,
+                titulo=law_title or f"Norma {law_idx}",
+                pagina_pdf=page_num,
+                body_lines=[],
+            )
+        )
+        all_sections.extend(sub_sections)
+    return all_sections
 
 
 def _segment_fallback(
@@ -578,11 +748,22 @@ def _segment_fallback(
 
 
 def _ensure_unique_codes(sections: list[_RawSection]) -> list[_RawSection]:
-    """Desambigua códigos repetidos si un PDF combina varias normas/bloques con numeración reiniciada."""
-    seen: Counter[str] = Counter()
+    """Desambigua códigos repetidos sin generar colisiones con códigos existentes o futuros."""
+    all_base_codes = {s.codigo for s in sections}
+    used: set[str] = set()
+
     for sec in sections:
-        base = sec.codigo
-        seen[base] += 1
-        if seen[base] > 1:
-            sec.codigo = f"{base}.{seen[base]}"
+        code = sec.codigo
+        if code not in used:
+            used.add(code)
+            continue
+        suffix = 2
+        while True:
+            candidate = f"{code}-{suffix}"
+            if candidate not in used and candidate not in all_base_codes:
+                sec.codigo = candidate
+                used.add(candidate)
+                break
+            suffix += 1
+
     return sections

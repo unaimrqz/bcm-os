@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import os
 import re
+import shutil
+import subprocess
 import unicodedata
-from collections import Counter
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, Optional
 
 try:
@@ -27,7 +33,7 @@ REPETITIVE_LINE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(r"^bolet[ií]n\s+oficial\s+del\s+estado\.?$", re.IGNORECASE),
     re.compile(r"^legislaci[oó]n\s+consolidada\.?$", re.IGNORECASE),
-    re.compile(r"^p[aá]gina\s+\d+(?:\s+de\s+\d+)?\.?$", re.IGNORECASE),
+    re.compile(r"^p[aá]gina\s*\d+(?:\s+de\s+\d+)?\.?$", re.IGNORECASE),
     re.compile(r"^p[aá]g\.?\s*\d+(?:\s*/\s*\d+)?\.?$", re.IGNORECASE),
     re.compile(r"^(?:www\.)?boe\.es\b.*$", re.IGNORECASE),
     re.compile(r"^cve:\s*boe-[a-z]-\d+-\d+$", re.IGNORECASE),
@@ -48,12 +54,14 @@ STANDALONE_PAGE_NUM_RE = re.compile(
 # Líneas con líderes de puntos propias de un índice ("1.1 Objeto ...... 3")
 DOTTED_TOC_LINE_RE = re.compile(r"\.{4,}\s*\d{1,4}\s*$")
 
+# Caracteres sintomáticos de fuentes PDF con ToUnicode corrupto (ej. /Differences con /gXX)
+GARBLED_CHARS = set("£†•§ß¶êîëüèØ∞¢¤¥¦¨©¬®¯±µ¸¹»¼½¾¿ÀÂÃÄÅÆÇÈÊËÌÎÏÐÒÔÕÖ×ØÙÛÝÞàâãäåæçèêëìîïðòôõö÷øùûýþ")
+
 
 def normalize_text(text: str) -> str:
     """Normaliza Unicode a NFC y sustituye espacios no separables y controles raros."""
     text = unicodedata.normalize("NFC", text)
     text = text.replace("\u00a0", " ").replace("\u200b", "").replace("\ufeff", "")
-    # Normalizar comillas o guiones suaves sueltos sin alterar citas literales
     text = text.replace("\u00ad", "")
     return text
 
@@ -69,6 +77,114 @@ def _is_bold_font(font_name: str, flags: int) -> bool:
 
 def _is_italic_font(font_name: str, flags: int) -> bool:
     return bool(flags & 2) or "italic" in font_name.lower() or "oblique" in font_name.lower()
+
+
+def _is_garbled_page_lines(lines: list[PageLine]) -> bool:
+    """Detecta si el texto nativo de una página sufre codificación ToUnicode corrupta."""
+    joined = "".join(ln.text for ln in lines)
+    non_space = [ch for ch in joined if not ch.isspace()]
+    if len(non_space) < 80:
+        return False
+    weird = sum(1 for ch in non_space if ch in GARBLED_CHARS)
+    # En texto español real la proporción de caracteres fuera del alfabeto español es < 1%
+    return (weird / len(non_space)) > 0.08
+
+
+def _run_tesseract_tsv(png_bytes: bytes, dpi: int) -> list[tuple[float, float, float, float, str]]:
+    """Ejecuta Tesseract OCR en español sobre un PNG en memoria y devuelve líneas `(y0, x0, y1, x1, text)` en puntos PDF."""
+    env = os.environ.copy()
+    env["OMP_THREAD_LIMIT"] = "1"
+    proc = subprocess.run(
+        ["tesseract", "stdin", "stdout", "-l", "spa", "--psm", "6", "tsv"],
+        input=png_bytes,
+        capture_output=True,
+        check=True,
+        env=env,
+    )
+    tsv_text = proc.stdout.decode("utf-8", errors="replace")
+    reader = csv.DictReader(io.StringIO(tsv_text), delimiter="\t")
+
+    scale = 72.0 / float(dpi)
+    grouped: dict[tuple[str, str, str], list[tuple[float, float, float, float, str]]] = defaultdict(list)
+
+    for row in reader:
+        if row.get("level") != "5":
+            continue
+        word = normalize_text((row.get("text") or "").strip())
+        if not word:
+            continue
+        try:
+            left = float(row["left"]) * scale
+            top = float(row["top"]) * scale
+            width = float(row["width"]) * scale
+            height = float(row["height"]) * scale
+        except (KeyError, ValueError, TypeError):
+            continue
+        key = (row.get("block_num", "0"), row.get("par_num", "0"), row.get("line_num", "0"))
+        grouped[key].append((top, left, top + height, left + width, word))
+
+    lines_out: list[tuple[float, float, float, float, str]] = []
+    for words in grouped.values():
+        words.sort(key=lambda w: w[1])
+        y0 = min(w[0] for w in words)
+        x0 = min(w[1] for w in words)
+        y1 = max(w[2] for w in words)
+        x1 = max(w[3] for w in words)
+        text = normalize_inline_spaces(" ".join(w[4] for w in words))
+        if text:
+            lines_out.append((y0, x0, y1, x1, text))
+
+    lines_out.sort(key=lambda item: (round(item[0], 1), round(item[1], 1)))
+    return lines_out
+
+
+def _merge_ocr_with_native_styles(
+    page_num: int,
+    ocr_lines: list[tuple[float, float, float, float, str]],
+    native_lines: list[PageLine],
+) -> list[PageLine]:
+    """Construye `PageLine` desde OCR heredando `is_bold`/`is_italic`/`font_size` de las líneas nativas en la misma coordenada Y."""
+    result: list[PageLine] = []
+    for y0, x0, y1, x1, text in ocr_lines:
+        # Buscar la línea nativa más cercana verticalmente (misma línea visual)
+        best_native: Optional[PageLine] = None
+        best_dist = 8.0
+        for nat in native_lines:
+            dist = abs(nat.y0 - y0)
+            if dist < best_dist:
+                best_dist = dist
+                best_native = nat
+
+        if best_native is not None:
+            font_size = best_native.font_size
+            font_name = best_native.font_name
+            is_bold = best_native.is_bold
+            is_italic = best_native.is_italic
+            color = best_native.color
+        else:
+            font_size = round(max(8.0, (y1 - y0) * 0.85), 2)
+            font_name = "OCR"
+            is_bold = False
+            is_italic = False
+            color = 0
+
+        result.append(
+            PageLine(
+                page_num=page_num,
+                y0=y0,
+                x0=x0,
+                y1=y1,
+                x1=x1,
+                text=text,
+                font_size=font_size,
+                font_name=font_name,
+                is_bold=is_bold,
+                is_italic=is_italic,
+                color=color,
+                spans=[(text, font_name, font_size, is_bold, is_italic, color)],
+            )
+        )
+    return result
 
 
 def extract_page_lines(page: pymupdf.Page, page_num: int) -> list[PageLine]:
@@ -106,7 +222,6 @@ def extract_page_lines(page: pymupdf.Page, page_num: int) -> list[PageLine]:
             if not full_text:
                 continue
 
-            # Elegir el span dominante (el primero con caracteres no vacíos)
             dom = next(
                 (s for s in spans_info if s[0].strip()),
                 spans_info[0],
@@ -132,10 +247,8 @@ def extract_page_lines(page: pymupdf.Page, page_num: int) -> list[PageLine]:
     if not raw_lines:
         return []
 
-    # Ordenar por coordenada vertical y luego horizontal
     raw_lines.sort(key=lambda ln: (round(ln.y0, 1), round(ln.x0, 1)))
 
-    # Fusionar fragmentos que comparten exactamente la misma línea visual (ej. viñeta '•' + texto, o código + título en índice)
     merged: list[PageLine] = [raw_lines[0]]
     for ln in raw_lines[1:]:
         prev = merged[-1]
@@ -147,7 +260,6 @@ def extract_page_lines(page: pymupdf.Page, page_num: int) -> list[PageLine]:
             prev.y0 = min(prev.y0, ln.y0)
             prev.y1 = max(prev.y1, ln.y1)
             prev.spans.extend(ln.spans)
-            # Si el primer fragmento era solo una viñeta o símbolo, adoptar tipografía del texto real
             if len(prev.spans) > 1 and prev.spans[0][0].strip() in ("•", "-", "–", "—", "▪", "◦", "o"):
                 dom = ln
                 prev.font_name = dom.font_name
@@ -171,27 +283,22 @@ def is_repetitive_header_or_footer(
     if not txt:
         return True
 
-    # 1. Patrones explícitos de cabecera/pie CBCM o BOE
     for pat in REPETITIVE_LINE_PATTERNS:
         if pat.match(txt):
             return True
 
-    in_top_margin = line.y0 < page_height * 0.10
+    in_top_margin = line.y0 < page_height * 0.11
     in_bottom_margin = line.y0 > page_height * 0.88
 
-    # 2. Numeración suelta (especialmente en márgenes o como número de página aislado)
     if STANDALONE_PAGE_NUM_RE.match(txt):
         if in_top_margin or in_bottom_margin:
             return True
-        # También eliminar dígitos sueltos blancos en recuadro de pie aunque cambie ligeramente y0
         if line.color == 0xFFFFFF:
             return True
 
-    # 3. Pie de título de tema CBCM en margen inferior o cursiva al pie
     if in_bottom_margin and CBCM_FOOTER_TITLE_RE.match(txt):
         return True
 
-    # 4. Cualquier texto que se repita sistemáticamente en márgenes superior/inferior de varias páginas
     norm_key = txt.lower()
     if (in_top_margin or in_bottom_margin) and norm_key in repeated_margin_texts:
         return True
@@ -202,7 +309,7 @@ def is_repetitive_header_or_footer(
 def detect_repeated_margin_texts(
     pages_lines: list[tuple[float, list[PageLine]]],
 ) -> set[str]:
-    """Detecta líneas idénticas que aparecen en márgenes de >= 3 páginas (o >= 50% si el PDF es corto)."""
+    """Detecta líneas idénticas que aparecen en márgenes de varias páginas (incluyendo bloques parciales de leyes)."""
     if len(pages_lines) < 3:
         return set()
 
@@ -216,7 +323,8 @@ def detect_repeated_margin_texts(
                     seen_on_page.add(key)
                     counter[key] += 1
 
-    threshold = max(3, int(len(pages_lines) * 0.35))
+    # En PDFs largos multi-ley (ej. 52 págs), una cabecera repetida 5+ veces en margen ya es ruido seguro
+    threshold = min(max(3, int(len(pages_lines) * 0.20)), 5)
     return {txt for txt, count in counter.items() if count >= threshold}
 
 
@@ -228,9 +336,7 @@ def is_cover_page(page_num: int, cleaned_lines: list[PageLine]) -> bool:
         return True
 
     total_chars = sum(len(ln.text) for ln in cleaned_lines)
-    # Portada típica CBCM: pocas líneas (título grande + "Tema N"), sin párrafos largos
     if len(cleaned_lines) <= 10 and total_chars <= 350:
-        # Asegurarse de que no haya ya un "Artículo 1" o un apartado "1.1"
         joined = "\n".join(ln.text for ln in cleaned_lines)
         if not re.search(r"(?:^|\n)(?:1\.1\b|art[ií]culo\s+1\b|t[ií]tulo\s+preliminar)", joined, re.IGNORECASE):
             return True
@@ -276,13 +382,33 @@ def extract_clean_document_lines(
     *,
     skip_cover: bool = True,
     skip_toc_pages: bool = True,
+    ocr_dpi: int = 250,
 ) -> tuple[list[PageLine], list[tuple[str, str]]]:
-    """Extrae y limpia todas las líneas útiles de un PDF, devolviendo también entradas del ÍNDICE."""
+    """Extrae y limpia todas las líneas útiles de un PDF, con fallback OCR automático para páginas con ToUnicode corrupto."""
     raw_pages: list[tuple[int, float, list[PageLine]]] = []
+    garbled_jobs: list[tuple[int, int, bytes, list[PageLine]]] = []  # (raw_idx, page_num, png_bytes, native_lines)
+
+    has_tesseract = shutil.which("tesseract") is not None
+
     for idx in range(len(doc)):
         page = doc[idx]
-        lines = extract_page_lines(page, page_num=idx + 1)
-        raw_pages.append((idx + 1, float(page.rect.height), lines))
+        page_num = idx + 1
+        lines = extract_page_lines(page, page_num=page_num)
+        raw_pages.append((page_num, float(page.rect.height), lines))
+        if has_tesseract and _is_garbled_page_lines(lines):
+            # Renderizar en hilo principal (PyMuPDF no es thread-safe) y paralelizar Tesseract
+            png_bytes = page.get_pixmap(dpi=ocr_dpi).tobytes("png")
+            garbled_jobs.append((idx, page_num, png_bytes, lines))
+
+    if garbled_jobs:
+        with ThreadPoolExecutor(max_workers=min(4, len(garbled_jobs))) as pool:
+            ocr_results = list(
+                pool.map(lambda job: _run_tesseract_tsv(job[2], ocr_dpi), garbled_jobs)
+            )
+        for (raw_idx, page_num, _png, native_lines), ocr_lines in zip(garbled_jobs, ocr_results):
+            page_height = raw_pages[raw_idx][1]
+            merged_ocr = _merge_ocr_with_native_styles(page_num, ocr_lines, native_lines)
+            raw_pages[raw_idx] = (page_num, page_height, merged_ocr)
 
     repeated_margins = detect_repeated_margin_texts(
         [(h, lns) for _, h, lns in raw_pages]
@@ -316,11 +442,9 @@ def join_lines_to_markdown(lines: Iterable[PageLine]) -> str:
     if not line_list:
         return ""
 
-    # Calcular mediana de tamaño de fuente y margen izquierdo base del cuerpo
     sizes = sorted(ln.font_size for ln in line_list if ln.font_size > 0)
     median_size = sizes[len(sizes) // 2] if sizes else 10.0
 
-    # Detectar salto de línea típico entre líneas consecutivas del mismo párrafo
     gaps: list[float] = []
     for prev, curr in zip(line_list, line_list[1:]):
         if curr.page_num == prev.page_num:
@@ -331,9 +455,8 @@ def join_lines_to_markdown(lines: Iterable[PageLine]) -> str:
     typical_line_step = gaps[len(gaps) // 2] if gaps else (median_size * 1.25)
 
     bullet_re = re.compile(r"^[•▪◦‣–—\-]\s+(.*)$")
-    # Artículos y disposiciones legales (BOE)
     legal_article_re = re.compile(
-        r"^(Art[ií]culos?\s+\d+(?:\s*(?:bis|ter|qu[aá]ter|a\s+\d+))?\.?|Disposici[oó]n\s+(?:adicional|transitoria|derogatoria|final)\s+[a-záéíóúüñ]+\.?)\s*(.*)$",
+        r"^(Art[ií]culos?\s+\d+(?:\s*(?:bis|ter|qu[aá]ter|a\s+\d+))?\.?|Disposici[oó]n\s+(?:adicional|transitoria|derogatoria|final)\s+[a-záéíóúüñ]+(?:\s+bis)?\.?)\s*(.*)$",
         re.IGNORECASE,
     )
     list_item_re = re.compile(
@@ -368,9 +491,9 @@ def join_lines_to_markdown(lines: Iterable[PageLine]) -> str:
         if not txt:
             continue
 
-        # 1. ¿Es un encabezado de Artículo / Disposición en texto legal (Arimo-Bold al inicio)?
+        # 1. ¿Es un encabezado de Artículo / Disposición en texto legal?
         m_art = legal_article_re.match(txt)
-        if m_art and ln.is_bold:
+        if m_art and (ln.is_bold or ln.font_name == "OCR"):
             flush()
             current_parts = [txt]
             current_is_legal_heading = True
@@ -416,7 +539,6 @@ def join_lines_to_markdown(lines: Iterable[PageLine]) -> str:
             continue
 
         # 3. ¿Es una etiqueta corta en negrita (ej. "Funciones:", "Mando:", "Recursos:")?
-        # En Word a menudo el carácter ':' final no lleva negrita aunque el texto sí.
         non_empty_word_spans = [s for s in ln.spans if s[0].strip().rstrip(":")]
         all_bold = bool(non_empty_word_spans) and all(s[3] for s in non_empty_word_spans)
         if all_bold and txt.endswith(":") and len(txt) <= 80:
@@ -427,7 +549,6 @@ def join_lines_to_markdown(lines: Iterable[PageLine]) -> str:
 
         # 4. ¿Es un elemento de lista numerada/alfabética o "Situación N.-"?
         if list_item_re.match(txt):
-            # Evitar falsos positivos si la línea anterior no terminó una frase y esto es un wrap
             starts_new = (
                 prev_line is None
                 or ln.page_num != prev_line.page_num
@@ -447,9 +568,7 @@ def join_lines_to_markdown(lines: Iterable[PageLine]) -> str:
         else:
             same_page = ln.page_num == prev_line.page_num
             dy = (ln.y0 - prev_line.y0) if same_page else 0.0
-            # Salto vertical mayor al interlineado normal -> nuevo párrafo
             vertical_break = same_page and dy > typical_line_step * 1.32
-            # Sangría de primera línea típica de BOE (x0 mayor que el margen normal, mientras la línea previa terminó en punto)
             prev_ended_sentence = prev_line.text.rstrip().endswith((".", ":", ";", "!", "?"))
             indent_break = (
                 same_page
@@ -457,7 +576,6 @@ def join_lines_to_markdown(lines: Iterable[PageLine]) -> str:
                 and (ln.x0 - prev_line.x0) >= 10.0
                 and current_bullet_prefix is None
             )
-            # Cambio de página tras fin de frase y línea con sangría o inicio de definición «...»:
             def_term_break = txt.startswith("«") and prev_ended_sentence
             page_sentence_break = (
                 not same_page
@@ -488,7 +606,6 @@ def _merge_text_parts(parts: list[str]) -> str:
         nxt = part.strip()
         if not nxt:
             continue
-        # Si termina en guión de palabra cortada (letra + '-' al final, seguido de minúscula)
         if re.search(r"[a-záéíóúüñ]-$", result) and re.match(r"^[a-záéíóúüñ]", nxt):
             result = result[:-1] + nxt
         else:

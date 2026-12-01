@@ -4,10 +4,10 @@ Extrae, limpia, segmenta y sincroniza de forma idempotente los 35 PDFs oficiales
 
 ## Capacidades
 
-- **Limpieza de ruido PDF (`cleaner.py`)**: normalización Unicode NFC, eliminación de cabeceras/pies repetitivos (*Dirección General de Emergencias*, *Cuerpo de Bomberos de la Comunidad de Madrid*, *Programa Oposición Bombero Especialista Conductor*, cabeceras/pies *BOE Legislación Consolidada*, numeración suelta), descarte de portadas y páginas de `ÍNDICE`.
+- **Limpieza de ruido PDF (`cleaner.py`)**: normalización Unicode NFC, eliminación de cabeceras/pies repetitivos (*Dirección General de Emergencias*, *Cuerpo de Bomberos de la Comunidad de Madrid*, *Programa Oposición Bombero Especialista Conductor*, cabeceras/pies *BOE Legislación Consolidada*, numeración suelta), descarte de portadas y páginas de `ÍNDICE`, y fallback OCR automático con Tesseract (`spa`) para páginas con tabla `/ToUnicode` corrupta (p. ej. páginas 2–31 de `Tema 01. La Funcion Publica_v2.pdf`).
 - **Segmentación jerárquica híbrida (`segmenter.py`)**:
-  - Encabezados numerados (`1`, `1.1`, `1.1.1`, `1.1.1.1`) como en `Tema 06. PLATERCAM.pdf` y los temas técnicos/operativos.
-  - Estructura legislativa consolidada (`TÍTULO`, `CAPÍTULO`, `SECCIÓN`, `Disposiciones`) con artículos en Markdown (`### Artículo N. ...`) como en `Tema 04. DL 1 2006.pdf`.
+  - Encabezados numerados (`1`, `1.1`, `1.1.1`, `1.1.1.1`) con perfil tipográfico de títulos para evitar falsos positivos en listas del cuerpo.
+  - Estructura legislativa consolidada (norma única o multi-ley: `TÍTULO`, `CAPÍTULO`, `SECCIÓN`, `Disposiciones`) con artículos en Markdown (`### Artículo N. ...`).
 - **Validación estructural (`index_parser.py`)**: cruza los epígrafes extraídos contra `00. Introducción y epígrafes.pdf`.
 - **Cruce de erratas oficiales (`corrections_parser.py`)**: parsea `00. Correcciones 2026.pdf` y rellena el campo `correccion_oficial` de los epígrafes afectados.
 - **Upsert idempotente (`supabase_writer.py`)**: sincroniza sobre `(tema_id, codigo_jerarquico)` sin sobrescribir `notas_personales`, `mnemotecnia` ni `embedding`.
