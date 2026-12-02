@@ -1,8 +1,11 @@
-"""Resumen y clasificación de ítems del Radar con Gemini 2.5 Flash + fallback extractivo.
+"""Resumen y clasificación de ítems del Radar con cascada Gemini + fallback extractivo.
 
-Usa `google-genai` con `gemini-2.5-flash` leyendo `GEMINI_API_KEY` del entorno.
-Fallback obligatorio: si `GEMINI_API_KEY` no está definida o falla la API,
-genera un resumen extractivo limpio y clasifica con reglas deterministas sin abortar el job.
+Usa `google-genai` con cascada automática configurable vía `GEMINI_MODEL`
+(por defecto `gemini-4-hydrogen` -> `gemini-3.8-flash` -> `gemini-3.5-flash-lite`)
+leyendo `GEMINI_API_KEY` del entorno.
+Fallback obligatorio: si `GEMINI_API_KEY` no está definida o todos los modelos fallan
+(error `429`/cuota o indisponibilidad), genera un resumen extractivo limpio y clasifica
+con reglas deterministas sin abortar el job.
 """
 
 from __future__ import annotations
@@ -24,7 +27,14 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
-GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+)
+# Alias conservado por compatibilidad con imports existentes
+GEMINI_MODEL = DEFAULT_GEMINI_MODEL
 
 DATE_PATTERNS = (
     re.compile(r"\b\d{1,2}/\d{1,2}/\d{4}\b"),
@@ -296,14 +306,121 @@ def _extractive_fallback(
     )
 
 
-class RadarSummarizer:
-    """Encapsula la clasificación con Gemini 2.5 Flash y el fallback extractivo obligatorio."""
+def _resolve_model_chain(model: Optional[str] = None) -> tuple[str, ...]:
+    """Resuelve la cascada ordenada de modelos Gemini desde parámetro o `GEMINI_MODEL`."""
+    raw = (model if model is not None else os.getenv("GEMINI_MODEL", "")).strip()
+    if not raw:
+        return FALLBACK_GEMINI_MODELS
 
-    def __init__(self, api_key: Optional[str] = None, model: str = GEMINI_MODEL) -> None:
+    requested = [part.strip() for part in raw.split(",") if part.strip()]
+    if not requested:
+        return FALLBACK_GEMINI_MODELS
+
+    if len(requested) == 1 and requested[0] in FALLBACK_GEMINI_MODELS:
+        start_idx = FALLBACK_GEMINI_MODELS.index(requested[0])
+        return FALLBACK_GEMINI_MODELS[start_idx:]
+
+    chain: list[str] = []
+    for item in (*requested, *FALLBACK_GEMINI_MODELS):
+        if item not in chain:
+            chain.append(item)
+    return tuple(chain)
+
+
+def _is_gemini4_model(model_name: str) -> bool:
+    low = model_name.lower()
+    return low.startswith("gemini-4") or "hydrogen" in low
+
+
+def _omits_sampling_params(model_name: str) -> bool:
+    """Gemini 4 (Hydrogen) y 3.6+ ignoran/deprecan temperature, top_p y top_k."""
+    low = model_name.lower()
+    return _is_gemini4_model(low) or low.startswith(
+        ("gemini-3.6", "gemini-3.7", "gemini-3.8", "gemini-3.9")
+    )
+
+
+def _build_generation_config(types: Any, model_name: str) -> Any:
+    """Construye GenerateContentConfig respetando la especificación de cada modelo.
+
+    - En `gemini-4-hydrogen` (y familia Gemini 4) omite `temperature`/`top_p`/`top_k`
+      y nunca envía `thinking_level="minimal"` ni `thinking_budget`; usa `LOW` para
+      clasificación JSON rápida y económica.
+    - En `gemini-3.8-flash` (3.6+) omite parámetros de muestreo deprecados.
+    - En modelos anteriores (`gemini-3.5-flash-lite`, etc.) aplica `temperature=0.2`.
+    """
+    kwargs: dict[str, Any] = {
+        "response_mime_type": "application/json",
+    }
+
+    if _is_gemini4_model(model_name):
+        thinking_cls = getattr(types, "ThinkingConfig", None)
+        if thinking_cls is not None:
+            level_enum = getattr(types, "ThinkingLevel", None)
+            low_level = getattr(level_enum, "LOW", "LOW") if level_enum is not None else "LOW"
+            try:
+                kwargs["thinking_config"] = thinking_cls(thinking_level=low_level)
+            except (TypeError, ValueError):
+                pass
+    elif not _omits_sampling_params(model_name):
+        kwargs["temperature"] = 0.2
+
+    return types.GenerateContentConfig(**kwargs)
+
+
+def _extract_error_code(exc: Exception) -> Optional[int]:
+    for attr in ("code", "status_code"):
+        val = getattr(exc, attr, None)
+        if isinstance(val, int):
+            return val
+        if isinstance(val, str) and val.isdigit():
+            return int(val)
+    return None
+
+
+def _is_auth_error(exc: Exception) -> bool:
+    code = _extract_error_code(exc)
+    if code in (401, 403):
+        return True
+    msg = str(exc).lower()
+    return any(
+        marker in msg
+        for marker in ("api_key_invalid", "invalid api key", "unauthenticated", "permission_denied")
+    )
+
+
+def _is_persistent_model_failure(exc: Exception) -> bool:
+    """Detecta errores 429/cuota o 404/modelo no disponible para saltar al siguiente modelo."""
+    code = _extract_error_code(exc)
+    if code in (404, 429):
+        return True
+    msg = str(exc).lower()
+    return any(
+        marker in msg
+        for marker in (
+            "429",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "not_found",
+            "model not found",
+            "is not found",
+            "is not supported",
+        )
+    )
+
+
+class RadarSummarizer:
+    """Encapsula la clasificación con cascada Gemini y el fallback extractivo obligatorio."""
+
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None) -> None:
         self.api_key = (api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")).strip()
-        self.model = model
+        self.models: tuple[str, ...] = _resolve_model_chain(model)
+        self.model: str = self.models[0]
         self._client: Any = None
         self._init_error: Optional[str] = None
+        self._exhausted_models: set[str] = set()
 
         if not self.api_key:
             self._init_error = "GEMINI_API_KEY no definida"
@@ -321,11 +438,87 @@ class RadarSummarizer:
     def gemini_available(self) -> bool:
         return self._client is not None
 
-    def summarize(self, candidate: RawRadarCandidate) -> Optional[RadarItemRecord]:
-        """Resume y clasifica un candidato.
+    def _call_model(
+        self,
+        types: Any,
+        model_name: str,
+        prompt: str,
+        candidate: RawRadarCandidate,
+    ) -> Optional[RadarItemRecord]:
+        config = _build_generation_config(types, model_name)
+        response = self._client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=config,
+        )
+        raw_text = (response.text or "").strip()
+        if not raw_text:
+            raise ValueError(f"Respuesta vacía de {model_name}")
 
+        data = _extract_json_object(raw_text)
+
+        # Permitir descartar contenido promocional solo para academias YouTube
+        if not candidate.source.is_official and data.get("relevante") is False:
+            logger.info("Gemini (%s) descartó vídeo no relevante: %s", model_name, candidate.titulo)
+            return None
+
+        categoria = _sanitize_categoria(
+            data.get("categoria"), fallback=candidate.default_categoria
+        )
+        titulo = str(data.get("titulo") or candidate.titulo).strip()[:500]
+        resumen_md = str(data.get("resumen_md") or "").strip()
+        if not resumen_md:
+            raise ValueError(f"{model_name} devolvió resumen_md vacío")
+
+        # Garantizar etiquetado explícito oficial vs academia si el modelo lo omitió
+        norm_resumen = _strip_accents(resumen_md)
+        if candidate.source.is_official and "oficial" not in norm_resumen[:120]:
+            resumen_md = f"**Información oficial** — {resumen_md}"
+        elif not candidate.source.is_official and not any(
+            k in norm_resumen[:160] for k in ("academia", "estimacion", "no oficial")
+        ):
+            resumen_md = f"**Fuente academia (no oficial)** — {resumen_md}"
+
+        tema_id = _sanitize_tema_id(data.get("tema_sugerido_id"))
+        prioridad = _sanitize_prioridad(data.get("prioridad"), candidate)
+
+        payload: dict[str, Any] = {
+            **candidate.extra_payload,
+            "tipo_fuente": candidate.source.origin,
+            "es_oficial": candidate.source.is_official,
+            "summarizer": model_name,
+            "fechas_clave": data.get("fechas_clave") or [],
+            "plazos": data.get("plazos") or [],
+            "claves": data.get("claves") or [],
+        }
+        if model_name != self.model:
+            payload["fallback_from"] = self.model
+        if data.get("pregunta"):
+            payload["pregunta"] = data["pregunta"]
+        if data.get("mnemotecnia"):
+            payload["mnemotecnia"] = data["mnemotecnia"]
+
+        return RadarItemRecord(
+            fuente_id=candidate.source.id,
+            external_id=candidate.external_id,
+            categoria=categoria,
+            titulo=titulo,
+            url_origen=candidate.url_origen,
+            resumen_md=resumen_md,
+            payload_json=payload,
+            tema_sugerido_id=tema_id,
+            prioridad=prioridad,
+            status="pending",
+            published_at=candidate.published_at,
+        )
+
+    def summarize(self, candidate: RawRadarCandidate) -> Optional[RadarItemRecord]:
+        """Resume y clasifica un candidato usando la cascada de modelos Gemini.
+
+        Orden por defecto: `gemini-4-hydrogen` -> `gemini-3.8-flash` ->
+        `gemini-3.5-flash-lite` -> fallback extractivo local.
         Devuelve `None` únicamente si Gemini marca un vídeo de academia como irrelevante/promocional.
-        Nunca aborta por falta de API key o fallo de Gemini (usa fallback extractivo).
+        Nunca aborta por falta de API key, cuota agotada (`429`) o indisponibilidad.
         """
         if not self._client:
             return _extractive_fallback(
@@ -335,84 +528,59 @@ class RadarSummarizer:
 
         try:
             from google.genai import types
-
-            prompt = _build_gemini_prompt(candidate)
-            response = self._client.models.generate_content(
-                model=self.model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.2,
-                    response_mime_type="application/json",
-                ),
-            )
-            raw_text = (response.text or "").strip()
-            if not raw_text:
-                raise ValueError("Respuesta vacía de Gemini")
-
-            data = _extract_json_object(raw_text)
-
-            # Permitir descartar contenido promocional solo para academias YouTube
-            if not candidate.source.is_official and data.get("relevante") is False:
-                logger.info("Gemini descartó vídeo no relevante: %s", candidate.titulo)
-                return None
-
-            categoria = _sanitize_categoria(
-                data.get("categoria"), fallback=candidate.default_categoria
-            )
-            titulo = str(data.get("titulo") or candidate.titulo).strip()[:500]
-            resumen_md = str(data.get("resumen_md") or "").strip()
-            if not resumen_md:
-                return _extractive_fallback(
-                    candidate, fallback_reason="Gemini devolvió resumen_md vacío"
-                )
-
-            # Garantizar etiquetado explícito oficial vs academia si el modelo lo omitió
-            norm_resumen = _strip_accents(resumen_md)
-            if candidate.source.is_official and "oficial" not in norm_resumen[:120]:
-                resumen_md = f"**Información oficial** — {resumen_md}"
-            elif not candidate.source.is_official and not any(
-                k in norm_resumen[:160] for k in ("academia", "estimacion", "no oficial")
-            ):
-                resumen_md = f"**Fuente academia (no oficial)** — {resumen_md}"
-
-            tema_id = _sanitize_tema_id(data.get("tema_sugerido_id"))
-            prioridad = _sanitize_prioridad(data.get("prioridad"), candidate)
-
-            payload: dict[str, Any] = {
-                **candidate.extra_payload,
-                "tipo_fuente": candidate.source.origin,
-                "es_oficial": candidate.source.is_official,
-                "summarizer": self.model,
-                "fechas_clave": data.get("fechas_clave") or [],
-                "plazos": data.get("plazos") or [],
-                "claves": data.get("claves") or [],
-            }
-            if data.get("pregunta"):
-                payload["pregunta"] = data["pregunta"]
-            if data.get("mnemotecnia"):
-                payload["mnemotecnia"] = data["mnemotecnia"]
-
-            return RadarItemRecord(
-                fuente_id=candidate.source.id,
-                external_id=candidate.external_id,
-                categoria=categoria,
-                titulo=titulo,
-                url_origen=candidate.url_origen,
-                resumen_md=resumen_md,
-                payload_json=payload,
-                tema_sugerido_id=tema_id,
-                prioridad=prioridad,
-                status="pending",
-                published_at=candidate.published_at,
-            )
-
         except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Error llamando a Gemini para '%s' (%s); aplicando fallback extractivo.",
-                candidate.external_id,
-                exc,
-            )
             return _extractive_fallback(
                 candidate,
-                fallback_reason=f"gemini_error: {type(exc).__name__}: {exc}",
+                fallback_reason=f"google_genai_types_error: {type(exc).__name__}: {exc}",
             )
+
+        prompt = _build_gemini_prompt(candidate)
+        errors: list[str] = []
+
+        for model_name in self.models:
+            if model_name in self._exhausted_models:
+                continue
+
+            try:
+                return self._call_model(types, model_name, prompt, candidate)
+            except Exception as exc:  # noqa: BLE001
+                err_desc = f"{model_name}: {type(exc).__name__}: {exc}"
+                errors.append(err_desc)
+
+                if _is_auth_error(exc):
+                    logger.warning(
+                        "Error de autenticación en Gemini (%s); activando fallback extractivo.",
+                        exc,
+                    )
+                    self._exhausted_models.update(self.models)
+                    break
+
+                if _is_persistent_model_failure(exc):
+                    self._exhausted_models.add(model_name)
+                    logger.warning(
+                        "Modelo '%s' sin cuota/no disponible para '%s' (%s); probando siguiente modelo en cascada.",
+                        model_name,
+                        candidate.external_id,
+                        exc,
+                    )
+                else:
+                    logger.warning(
+                        "Error con modelo '%s' para '%s' (%s); probando siguiente modelo en cascada.",
+                        model_name,
+                        candidate.external_id,
+                        exc,
+                    )
+
+        reason = (
+            "; ".join(errors)
+            if errors
+            else "todos los modelos Gemini marcados sin cuota/no disponibles en esta ejecución"
+        )
+        logger.warning(
+            "Cascada Gemini agotada para '%s'; aplicando fallback extractivo.",
+            candidate.external_id,
+        )
+        return _extractive_fallback(
+            candidate,
+            fallback_reason=f"gemini_cascade_exhausted: {reason}",
+        )

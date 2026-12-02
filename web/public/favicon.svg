@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bcm-flame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#DC2626" />
+      <stop offset="100%" stop-color="#B91C1C" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#141414" />
+  <g transform="translate(-1.075 -4.175) scale(1.05)">
+    <path
+      d="M33.8 14.5c.6 5.2-1.8 8.3-4.3 11.1-2.2 2.5-4.5 5.1-4.5 9.2 0 3.7 2.8 6.7 6.8 6.7 4.4 0 7.2-3.2 7.2-7.6 0-2.8-1-5.2-2.2-7.1 4.4 2.2 7.2 6.8 7.2 12.2 0 7.5-5.7 13.5-12.6 13.5S19 46.5 19 39.2c0-6.5 4.2-11.2 8-15.2 2.7-2.9 5.3-5.6 6.8-9.5Z"
+      fill="url(#bcm-flame)"
+    />
+  </g>
+</svg>

@@ -111,6 +111,7 @@ def _print_human_report(
     dry_run: bool,
     seeded_count: int,
     gemini_available: bool,
+    gemini_models: tuple[str, ...],
     monitor_results: list[MonitorResult],
     items: list[RadarItemRecord],
     persisted_count: int,
@@ -118,7 +119,8 @@ def _print_human_report(
     discarded_by_ai: int,
 ) -> None:
     mode_label = "DRY-RUN (sin escritura en Supabase)" if dry_run else "PRODUCCIÓN (Supabase)"
-    ai_label = "Gemini 2.5 Flash activo" if gemini_available else "Fallback extractivo (sin GEMINI_API_KEY)"
+    chain_str = " -> ".join(gemini_models) if gemini_models else "gemini-4-hydrogen"
+    ai_label = f"Gemini activo ({chain_str})" if gemini_available else "Fallback extractivo (sin GEMINI_API_KEY)"
 
     print("=" * 78)
     print(f"BCM-OS RADAR | Modo: {mode_label} | Alcance: {only}")
@@ -237,7 +239,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
     new_candidates = [c for c in all_candidates if c.external_id not in existing_ids]
     skipped_duplicates = len(all_candidates) - len(new_candidates)
 
-    # Resumir y clasificar con Gemini 2.5 Flash (con fallback extractivo obligatorio)
+    # Resumir y clasificar con cascada Gemini (con fallback extractivo obligatorio)
     summarizer = RadarSummarizer()
     items: list[RadarItemRecord] = []
     discarded_by_ai = 0
@@ -268,6 +270,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             "dry_run": dry_run,
             "only": only,
             "gemini_available": summarizer.gemini_available,
+            "gemini_models": list(summarizer.models),
             "seeded_sources": seeded_count,
             "sources": [
                 {
@@ -299,6 +302,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             dry_run=dry_run,
             seeded_count=seeded_count,
             gemini_available=summarizer.gemini_available,
+            gemini_models=summarizer.models,
             monitor_results=monitor_results,
             items=items,
             persisted_count=persisted_count,
