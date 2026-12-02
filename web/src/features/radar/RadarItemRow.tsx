@@ -16,7 +16,7 @@ import type { RadarItemStatus } from '../../lib/database.types';
 import { RadarMarkdown } from './RadarMarkdown';
 import {
   RADAR_CATEGORIA_META,
-  formatRadarDate,
+  formatRadarItemDateLabel,
   formatTemaCode,
   isUnreadStatus,
   sanitizeExternalUrl,
@@ -131,9 +131,14 @@ export function RadarItemRow({
 
         <time
           dateTime={effectiveDate ?? undefined}
+          title={
+            item.published_at !== null
+              ? 'Fecha de publicación'
+              : 'Fecha de detección por el Radar (sin fecha oficial publicada)'
+          }
           className="shrink-0 font-mono text-xs text-ink-muted tabular-nums"
         >
-          {formatRadarDate(effectiveDate)}
+          {formatRadarItemDateLabel(item)}
         </time>
       </div>
 

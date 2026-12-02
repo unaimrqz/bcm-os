@@ -15,7 +15,9 @@ import logging
 import os
 import re
 import unicodedata
-from typing import Any, Optional
+from datetime import date, datetime, timezone
+from typing import Any, Optional, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import (
     TEMAS_CATALOG,
@@ -23,6 +25,11 @@ from .models import (
     RadarItemCategoria,
     RadarItemRecord,
     RawRadarCandidate,
+)
+from .official_monitor import (
+    extract_dates_from_text,
+    infer_publication_date_iso,
+    is_bocm_contract_notice,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,6 +42,12 @@ FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
 )
 # Alias conservado por compatibilidad con imports existentes
 GEMINI_MODEL = DEFAULT_GEMINI_MODEL
+GEMINI_HTTP_TIMEOUT_MS = 25_000
+
+try:
+    MADRID_TZ = ZoneInfo("Europe/Madrid")
+except ZoneInfoNotFoundError:
+    MADRID_TZ = timezone.utc  # type: ignore[assignment]
 
 DATE_PATTERNS = (
     re.compile(r"\b\d{1,2}/\d{1,2}/\d{4}\b"),
@@ -46,6 +59,28 @@ DATE_PATTERNS = (
 DEADLINE_RE = re.compile(
     r"((?:plazo\s+(?:de\s+|para\s+)?[^.\n]{5,140}|del\s+\d{1,2}\s+(?:de\s+[a-záéíóú]+\s+)?al\s+\d{1,2}\s+de\s+[a-záéíóú]+(?:\s+de\s+\d{4})?|recurso\s+de\s+alzada[^.\n]{0,120}))",
     re.IGNORECASE,
+)
+DMY_RANGE_RE = re.compile(
+    r"\b\d{1,2}/\d{1,2}/\d{4}\s*(?:-|–|—|al|a|hasta\s+el?)\s*\d{1,2}/\d{1,2}/\d{4}\b",
+    re.IGNORECASE,
+)
+DEADLINE_CONTEXT_KEYWORDS: tuple[str, ...] = (
+    "plazo",
+    "inscripci",
+    "solicitud",
+    "presentaci",
+    "subsanaci",
+    "alegaci",
+    "recurso",
+    "reclamaci",
+    "fecha limite",
+    "hasta el",
+    "finaliza el",
+    "cierra el",
+    "cerrado el",
+    "abierto hasta",
+    "instancias",
+    "tramite",
 )
 ORDER_REF_RE = re.compile(
     r"\b(?:Orden\s+\d+/\d{4}|Resolución\s+de\s+\d{1,2}\s+de\s+[a-záéíóú]+\s+de\s+\d{4}|BOCM-\d{8}-\d+|Decreto\s+\d+/\d{4})\b",
@@ -89,18 +124,116 @@ def _strip_accents(text: str) -> str:
     return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
 
 
+def _get_today_madrid() -> date:
+    """Devuelve la fecha actual en zona horaria Europe/Madrid."""
+    return datetime.now(MADRID_TZ).date()
+
+
+def _parse_iso_date_str(value: Any) -> Optional[date]:
+    if not isinstance(value, str):
+        return None
+    m = re.match(r"^\s*(\d{4})-(\d{2})-(\d{2})", value)
+    if not m:
+        return None
+    year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not (2000 <= year <= 2100):
+        return None
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _resolve_published_at(
+    candidate: RawRadarCandidate,
+    gemini_published_date: Any = None,
+) -> Optional[str]:
+    """Rellena `published_at` si falta usando `published_date` de Gemini o inferencia en texto oficial."""
+    if candidate.published_at:
+        return candidate.published_at
+
+    parsed_gemini = _parse_iso_date_str(gemini_published_date)
+    if parsed_gemini is not None:
+        return datetime(
+            parsed_gemini.year,
+            parsed_gemini.month,
+            parsed_gemini.day,
+            tzinfo=timezone.utc,
+        ).isoformat()
+
+    if candidate.source.is_official:
+        urls = [candidate.url_origen] if candidate.url_origen else ()
+        return infer_publication_date_iso(
+            f"{candidate.titulo}\n{candidate.raw_text}",
+            urls=urls,
+        )
+
+    return None
+
+
+def _detect_past_deadline(
+    candidate: RawRadarCandidate,
+    today: date,
+    plazos: Sequence[Any] = (),
+    fechas_clave: Sequence[Any] = (),
+) -> Optional[date]:
+    """Devuelve la última fecha de cierre si todos los plazos/trámites detectados son anteriores a `today`."""
+    deadline_dates: list[date] = []
+
+    for plazo in plazos:
+        if isinstance(plazo, str):
+            deadline_dates.extend(extract_dates_from_text(plazo))
+
+    combined = f"{candidate.titulo}\n{candidate.raw_text}"
+    for m in DMY_RANGE_RE.finditer(combined):
+        deadline_dates.extend(extract_dates_from_text(m.group(0)))
+
+    for m in DEADLINE_RE.finditer(combined):
+        deadline_dates.extend(extract_dates_from_text(m.group(0)))
+
+    for segment in re.split(r"[\n.;]+", combined):
+        norm_seg = _strip_accents(segment)
+        if any(kw in norm_seg for kw in DEADLINE_CONTEXT_KEYWORDS):
+            deadline_dates.extend(extract_dates_from_text(segment))
+
+    for item in fechas_clave:
+        if not isinstance(item, dict):
+            continue
+        desc = _strip_accents(str(item.get("descripcion") or ""))
+        if any(kw in desc for kw in DEADLINE_CONTEXT_KEYWORDS):
+            fecha_str = str(item.get("fecha") or "")
+            parsed_iso = _parse_iso_date_str(fecha_str)
+            if parsed_iso is not None:
+                deadline_dates.append(parsed_iso)
+            else:
+                deadline_dates.extend(extract_dates_from_text(fecha_str))
+
+    if not deadline_dates:
+        return None
+
+    latest = max(deadline_dates)
+    return latest if latest < today else None
+
+
 def _build_temas_prompt_list() -> str:
     return "\n".join(f"  - {tid}: {title}" for tid, title in TEMAS_CATALOG.items())
 
 
-def _build_gemini_prompt(candidate: RawRadarCandidate) -> str:
+def _build_gemini_prompt(
+    candidate: RawRadarCandidate,
+    today: Optional[date] = None,
+) -> str:
+    today_date = today or _get_today_madrid()
+    today_iso = today_date.isoformat()
+
     origin_label = (
         "FUENTE OFICIAL (Sede CAM / ASEM 112 / BOCM — máxima fiabilidad institucional)"
         if candidate.source.is_official
         else "FUENTE ACADEMIA / YOUTUBE (contenido o estimación NO OFICIAL — indicar siempre que es estimación/opinión de academia salvo que cite una resolución oficial)"
     )
 
-    return f"""Eres el analista del sistema BCM-OS para un opositor a Bombero Especialista Conductor de la Comunidad de Madrid (CBCM).
+    return f"""Eres el analista del sistema BCM-OS para un opositor a **Bombero Especialista Conductor de la Comunidad de Madrid (CBCM, administración autonómica, temario oficial de 35 temas)**.
+FECHA ACTUAL (zona Europe/Madrid): TODAY = {today_iso}
 
 Analiza el siguiente contenido detectado y devuelve ÚNICAMENTE un objeto JSON válido (sin markdown ni texto extra).
 
@@ -118,15 +251,26 @@ CATÁLOGO DE CATEGORÍAS PERMITIDAS (elegir exactamente una):
 - "reforma_normativa": cambios legislativos, decretos, correcciones oficiales o modificaciones de temario/normativa.
 - "idea_ux_plataforma": idea de herramienta o funcionalidad útil para la plataforma de estudio.
 
-TEMAS OFICIALES CBCM (1..35, usar null si aplica a toda la oposición o no corresponde a un tema concreto):
+TEMAS OFICIALES CBCM (administración autonómica, 35 temas; usar null si aplica a toda la oposición o no corresponde a un tema concreto):
 {_build_temas_prompt_list()}
 
 INSTRUCCIONES CLAVES:
-1. Distingue SIEMPRE con claridad si se trata de información **oficial verificada** o de **estimación / contenido de academia** en `resumen_md`.
-2. Si `TIPO DE FUENTE` es `youtube_channel` y el vídeo es puro relleno promocional sin valor real para el opositor a Bomberos CAM, marca `"relevante": false`. Para fuentes oficiales (`web_oficial` o `bocm`), marca siempre `"relevante": true`.
-3. `resumen_md` debe ser conciso (3 a 6 líneas en Markdown en español), útil y accionable, destacando fechas, plazos, número de plazas u orden oficial si aparecen.
-4. `prioridad`: 1 = Crítica (convocatoria oficial, plazo abierto, tribunal, plantilla, BOCM CBCM), 2 = Media (análisis útil de academia, pregunta oficial comentada, técnica de estudio), 3 = Baja (contextual).
-5. Si `categoria` es `"pregunta_extraida"` y el texto contiene una pregunta resoluble con 4 opciones, rellena el objeto `pregunta`; si no, déjalo en `null`.
+1. **Conciencia temporal obligatoria (`TODAY = {today_iso}`, Europe/Madrid)**:
+   - Compara SIEMPRE las fechas de plazos, inscripciones o trámites del texto con `TODAY = {today_iso}`.
+   - Si las fechas de un plazo o trámite son anteriores a `TODAY`, redacta SIEMPRE en pasado (p. ej. "Plazo cerrado el DD/MM/YYYY", "Trámite finalizado el DD/MM/YYYY"), NUNCA escribas "plazo abierto" ni "accede para inscribirte", y asigna `"prioridad": 3` (NUNCA `1`).
+   - Si `FECHA PUBLICACIÓN DETECTADA` es "Desconocida", intenta inferir la fecha real de publicación o la fecha más antigua/de inicio presente en el texto (p. ej. `2026-04-09` en el rango `09/04/2026 - 07/05/2026`) y devuélvela en `"published_date"` (`YYYY-MM-DD`, o `null` si no consta ninguna fecha).
+2. **Distinción de fuente**: distingue SIEMPRE con claridad si se trata de información **oficial verificada** o de **estimación / contenido de academia** en `resumen_md`.
+3. **Filtro estricto de relevancia en `bocm`**:
+   - Marca `"relevante": false` para CUALQUIER anuncio de contratación pública, licitación, anuncio previo de contrato, adjudicación, formalización, suministro, servicio u obra aunque mencione "Cuerpo de Bomberos" o "ASEM 112".
+   - En `bocm` SOLO son relevantes (`"relevante": true`): convocatorias/bases selectivas, OEP, listas de admitidos/excluidos, tribunales calificadores, calificaciones, apertura de plicas, nombramientos o modificaciones de normativa del temario oficial CBCM.
+4. **Filtro estricto de ámbito CBCM en `youtube_channel`**:
+   - Recuerda que el temario es **Bombero Especialista Conductor de la Comunidad de Madrid (administración autonómica, 35 temas)**.
+   - Marca `"relevante": false` si el vídeo es relleno promocional sin valor real O si está centrado exclusivamente en legislación local/municipal ajena al temario CBCM (p. ej. Ley 7/1985 LBRL, ordenanzas municipales, convocatorias de Ayuntamiento de Madrid u otras comunidades autónomas).
+   - Mantén `"relevante": true` únicamente para contenido específico de Bomberos Comunidad de Madrid o bloques técnico-operativos comunes al temario oficial (hidráulica, fuego, incendios, SVB, construcción, RAT, RBQ, riesgo eléctrico, trabajos verticales, gas, ascensores, conducción segura, mecánica, comunicaciones, psicología o técnicas de estudio aplicables).
+   - Para `web_oficial` (Sede CAM / ASEM 112), marca siempre `"relevante": true`.
+5. `resumen_md` debe ser conciso (3 a 6 líneas en Markdown en español), útil y accionable, destacando fechas, plazos, número de plazas u orden oficial si aparecen.
+6. `prioridad`: 1 = Crítica (convocatoria oficial vigente, plazo abierto a fecha `TODAY`, tribunal, plantilla, BOCM CBCM reciente y vigente), 2 = Media (análisis útil de academia, pregunta oficial comentada, técnica de estudio), 3 = Baja (contextual o cualquier plazo/trámite ya vencido antes de `TODAY`).
+7. Si `categoria` es `"pregunta_extraida"` y el texto contiene una pregunta resoluble con 4 opciones, rellena el objeto `pregunta`; si no, déjalo en `null`.
 
 ESQUEMA JSON EXACTO A DEVOLVER:
 {{
@@ -136,6 +280,7 @@ ESQUEMA JSON EXACTO A DEVOLVER:
   "resumen_md": "Resumen breve en Markdown distinguiendo fuente oficial vs estimación de academia",
   "tema_sugerido_id": null,
   "prioridad": 1,
+  "published_date": null,
   "fechas_clave": [{{"fecha": "YYYY-MM-DD o texto", "descripcion": "qué ocurre"}}],
   "plazos": ["descripción breve de plazo si existe"],
   "claves": ["punto clave 1", "punto clave 2"],
@@ -188,16 +333,18 @@ def _sanitize_tema_id(value: Any) -> Optional[int]:
     return None
 
 
-def _sanitize_prioridad(value: Any, candidate: RawRadarCandidate) -> int:
+def _sanitize_prioridad(
+    value: Any,
+    candidate: RawRadarCandidate,
+    past_deadline_date: Optional[date] = None,
+) -> int:
+    if past_deadline_date is not None:
+        return 3
     try:
         prio = int(value)
     except (TypeError, ValueError):
         prio = candidate.default_prioridad
-    prio = min(3, max(1, prio))
-    # Las fuentes oficiales siempre tienen prioridad 1 salvo que el propio modelo indique 2 explícitamente
-    if candidate.source.is_official and prio > 2:
-        prio = 1
-    return prio
+    return min(3, max(1, prio))
 
 
 def _guess_tema_id_deterministic(text: str) -> Optional[int]:
@@ -212,8 +359,10 @@ def _guess_tema_id_deterministic(text: str) -> Optional[int]:
 def _extractive_fallback(
     candidate: RawRadarCandidate,
     fallback_reason: str,
+    today: Optional[date] = None,
 ) -> RadarItemRecord:
     """Genera un resumen extractivo limpio y clasificación determinista sin Gemini."""
+    today_date = today or _get_today_madrid()
     text = candidate.raw_text
     dates: list[str] = []
     for pat in DATE_PATTERNS:
@@ -238,6 +387,9 @@ def _extractive_fallback(
     refs = refs[:5]
 
     plazas_matches = PLAZAS_RE.findall(text)
+    past_deadline_date = _detect_past_deadline(candidate, today=today_date, plazos=plazos)
+    prioridad = 3 if past_deadline_date is not None else candidate.default_prioridad
+    published_at = _resolve_published_at(candidate)
 
     # Extraer snippet limpio del cuerpo eliminando metadatos repetidos al inicio
     body_lines = [
@@ -265,6 +417,10 @@ def _extractive_fallback(
         md_lines.append(excerpt)
 
     key_bullets: list[str] = []
+    if past_deadline_date is not None:
+        key_bullets.append(
+            f"- **Estado del plazo:** Plazo cerrado el {past_deadline_date.strftime('%d/%m/%Y')}"
+        )
     if refs:
         key_bullets.append(f"- **Referencias:** {', '.join(refs)}")
     if dates:
@@ -290,6 +446,8 @@ def _extractive_fallback(
         "plazos": plazos,
         "claves": refs,
     }
+    if past_deadline_date is not None:
+        payload["plazo_cerrado"] = past_deadline_date.isoformat()
 
     return RadarItemRecord(
         fuente_id=candidate.source.id,
@@ -300,9 +458,9 @@ def _extractive_fallback(
         resumen_md="\n".join(md_lines),
         payload_json=payload,
         tema_sugerido_id=tema_id,
-        prioridad=candidate.default_prioridad,
+        prioridad=prioridad,
         status="pending",
-        published_at=candidate.published_at,
+        published_at=published_at,
     )
 
 
@@ -338,6 +496,23 @@ def _omits_sampling_params(model_name: str) -> bool:
     return _is_gemini4_model(low) or low.startswith(
         ("gemini-3.6", "gemini-3.7", "gemini-3.8", "gemini-3.9")
     )
+
+
+def _build_http_options(types: Any, timeout_ms: int = GEMINI_HTTP_TIMEOUT_MS) -> Any:
+    """Construye HttpOptions con timeout corto (25 s en ms) y sin reintentos internos lentos.
+
+    En `google-genai`, `HttpOptions.timeout` se expresa en milisegundos (`25_000` = 25 s)
+    y `HttpRetryOptions(attempts=1)` desactiva los 5 reintentos con backoff exponencial del SDK
+    para saltar en < 1 s al siguiente modelo ante `503`/`429`/timeout.
+    """
+    kwargs: dict[str, Any] = {"timeout": timeout_ms}
+    retry_cls = getattr(types, "HttpRetryOptions", None)
+    if retry_cls is not None:
+        try:
+            kwargs["retry_options"] = retry_cls(attempts=1)
+        except (TypeError, ValueError):
+            pass
+    return types.HttpOptions(**kwargs)
 
 
 def _build_generation_config(types: Any, model_name: str) -> Any:
@@ -390,34 +565,67 @@ def _is_auth_error(exc: Exception) -> bool:
 
 
 def _is_persistent_model_failure(exc: Exception) -> bool:
-    """Detecta errores 429/cuota o 404/modelo no disponible para saltar al siguiente modelo."""
-    code = _extract_error_code(exc)
-    if code in (404, 429):
-        return True
-    msg = str(exc).lower()
-    return any(
-        marker in msg
-        for marker in (
-            "429",
-            "resource_exhausted",
-            "quota",
-            "rate limit",
-            "too many requests",
-            "not_found",
-            "model not found",
-            "is not found",
-            "is not supported",
-        )
-    )
+    """Detecta errores 429/cuota, 503/UNAVAILABLE/overloaded, timeout o 404 para saltar de modelo."""
+    candidates: list[BaseException] = [exc]
+    cause = getattr(exc, "__cause__", None)
+    if isinstance(cause, BaseException):
+        candidates.append(cause)
+
+    for err in candidates:
+        if isinstance(err, TimeoutError):
+            return True
+        if isinstance(err, Exception):
+            code = _extract_error_code(err)
+            if code in (404, 408, 429, 503, 504):
+                return True
+        if "timeout" in type(err).__name__.lower():
+            return True
+        msg = str(err).lower()
+        if any(
+            marker in msg
+            for marker in (
+                "429",
+                "503",
+                "504",
+                "resource_exhausted",
+                "quota",
+                "rate limit",
+                "too many requests",
+                "unavailable",
+                "service unavailable",
+                "overloaded",
+                "high demand",
+                "deadline_exceeded",
+                "deadline exceeded",
+                "timed out",
+                "timeout",
+                "readtimeout",
+                "connecttimeout",
+                "not_found",
+                "model not found",
+                "is not found",
+                "is not supported",
+            )
+        ):
+            return True
+    return False
 
 
 class RadarSummarizer:
     """Encapsula la clasificación con cascada Gemini y el fallback extractivo obligatorio."""
 
-    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        timeout_ms: int = GEMINI_HTTP_TIMEOUT_MS,
+        today: Optional[date] = None,
+    ) -> None:
         self.api_key = (api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")).strip()
         self.models: tuple[str, ...] = _resolve_model_chain(model)
         self.model: str = self.models[0]
+        self.timeout_ms: int = timeout_ms
+        self._today_override: Optional[date] = today
         self._client: Any = None
         self._init_error: Optional[str] = None
         self._exhausted_models: set[str] = set()
@@ -428,8 +636,10 @@ class RadarSummarizer:
 
         try:
             from google import genai
+            from google.genai import types
 
-            self._client = genai.Client(api_key=self.api_key)
+            http_options = _build_http_options(types, timeout_ms=self.timeout_ms)
+            self._client = genai.Client(api_key=self.api_key, http_options=http_options)
         except Exception as exc:  # noqa: BLE001
             self._init_error = f"No se pudo inicializar google-genai: {exc}"
             logger.warning("%s; se usará fallback extractivo.", self._init_error)
@@ -438,12 +648,16 @@ class RadarSummarizer:
     def gemini_available(self) -> bool:
         return self._client is not None
 
+    def _current_today(self) -> date:
+        return self._today_override or _get_today_madrid()
+
     def _call_model(
         self,
         types: Any,
         model_name: str,
         prompt: str,
         candidate: RawRadarCandidate,
+        today: date,
     ) -> Optional[RadarItemRecord]:
         config = _build_generation_config(types, model_name)
         response = self._client.models.generate_content(
@@ -457,9 +671,14 @@ class RadarSummarizer:
 
         data = _extract_json_object(raw_text)
 
-        # Permitir descartar contenido promocional solo para academias YouTube
-        if not candidate.source.is_official and data.get("relevante") is False:
-            logger.info("Gemini (%s) descartó vídeo no relevante: %s", model_name, candidate.titulo)
+        # Permitir descartar contenido irrelevante en YouTube y contratos/ruido en BOCM
+        if candidate.source.tipo in ("youtube_channel", "bocm") and data.get("relevante") is False:
+            logger.info(
+                "Gemini (%s) descartó ítem no relevante (%s): %s",
+                model_name,
+                candidate.source.tipo,
+                candidate.titulo,
+            )
             return None
 
         categoria = _sanitize_categoria(
@@ -479,18 +698,37 @@ class RadarSummarizer:
         ):
             resumen_md = f"**Fuente academia (no oficial)** — {resumen_md}"
 
+        fechas_clave = data.get("fechas_clave") or []
+        plazos = data.get("plazos") or []
+        past_deadline_date = _detect_past_deadline(
+            candidate,
+            today=today,
+            plazos=plazos if isinstance(plazos, list) else (),
+            fechas_clave=fechas_clave if isinstance(fechas_clave, list) else (),
+        )
+
         tema_id = _sanitize_tema_id(data.get("tema_sugerido_id"))
-        prioridad = _sanitize_prioridad(data.get("prioridad"), candidate)
+        prioridad = _sanitize_prioridad(
+            data.get("prioridad"),
+            candidate,
+            past_deadline_date=past_deadline_date,
+        )
+        published_at = _resolve_published_at(
+            candidate,
+            gemini_published_date=data.get("published_date"),
+        )
 
         payload: dict[str, Any] = {
             **candidate.extra_payload,
             "tipo_fuente": candidate.source.origin,
             "es_oficial": candidate.source.is_official,
             "summarizer": model_name,
-            "fechas_clave": data.get("fechas_clave") or [],
-            "plazos": data.get("plazos") or [],
+            "fechas_clave": fechas_clave,
+            "plazos": plazos,
             "claves": data.get("claves") or [],
         }
+        if past_deadline_date is not None:
+            payload["plazo_cerrado"] = past_deadline_date.isoformat()
         if model_name != self.model:
             payload["fallback_from"] = self.model
         if data.get("pregunta"):
@@ -509,7 +747,7 @@ class RadarSummarizer:
             tema_sugerido_id=tema_id,
             prioridad=prioridad,
             status="pending",
-            published_at=candidate.published_at,
+            published_at=published_at,
         )
 
     def summarize(self, candidate: RawRadarCandidate) -> Optional[RadarItemRecord]:
@@ -517,13 +755,26 @@ class RadarSummarizer:
 
         Orden por defecto: `gemini-4-hydrogen` -> `gemini-3.8-flash` ->
         `gemini-3.5-flash-lite` -> fallback extractivo local.
-        Devuelve `None` únicamente si Gemini marca un vídeo de academia como irrelevante/promocional.
-        Nunca aborta por falta de API key, cuota agotada (`429`) o indisponibilidad.
+        Devuelve `None` si un ítem del BOCM es contratación pública/licitación o si Gemini
+        marca un ítem de YouTube/BOCM como irrelevante.
+        Nunca aborta por falta de API key, cuota agotada (`429`), `503` o timeout.
         """
+        if candidate.source.tipo == "bocm" and is_bocm_contract_notice(
+            f"{candidate.titulo}\n{candidate.raw_text}"
+        ):
+            logger.info(
+                "Descartado anuncio de contratación/licitación en BOCM: %s",
+                candidate.titulo,
+            )
+            return None
+
+        today = self._current_today()
+
         if not self._client:
             return _extractive_fallback(
                 candidate,
                 fallback_reason=self._init_error or "cliente Gemini no disponible",
+                today=today,
             )
 
         try:
@@ -532,9 +783,10 @@ class RadarSummarizer:
             return _extractive_fallback(
                 candidate,
                 fallback_reason=f"google_genai_types_error: {type(exc).__name__}: {exc}",
+                today=today,
             )
 
-        prompt = _build_gemini_prompt(candidate)
+        prompt = _build_gemini_prompt(candidate, today=today)
         errors: list[str] = []
 
         for model_name in self.models:
@@ -542,7 +794,7 @@ class RadarSummarizer:
                 continue
 
             try:
-                return self._call_model(types, model_name, prompt, candidate)
+                return self._call_model(types, model_name, prompt, candidate, today=today)
             except Exception as exc:  # noqa: BLE001
                 err_desc = f"{model_name}: {type(exc).__name__}: {exc}"
                 errors.append(err_desc)
@@ -558,7 +810,7 @@ class RadarSummarizer:
                 if _is_persistent_model_failure(exc):
                     self._exhausted_models.add(model_name)
                     logger.warning(
-                        "Modelo '%s' sin cuota/no disponible para '%s' (%s); probando siguiente modelo en cascada.",
+                        "Modelo '%s' sin cuota/503/timeout para '%s' (%s); excluido en esta ejecución y saltando al siguiente modelo.",
                         model_name,
                         candidate.external_id,
                         exc,
@@ -583,4 +835,5 @@ class RadarSummarizer:
         return _extractive_fallback(
             candidate,
             fallback_reason=f"gemini_cascade_exhausted: {reason}",
+            today=today,
         )

@@ -166,6 +166,20 @@ export function formatRadarDate(iso: string | null): string {
   return `${dd}/${mm}/${yyyy} · ${hh}:${min}`;
 }
 
+/**
+ * Formatea la etiqueta de fecha de un ítem del Radar distinguiendo fecha de
+ * publicación oficial (`published_at`) frente a fecha de detección (`created_at`).
+ */
+export function formatRadarItemDateLabel(
+  item: Pick<RadarItem, 'published_at' | 'created_at'>
+): string {
+  if (item.published_at !== null) {
+    return formatRadarDate(item.published_at);
+  }
+  const detected = formatRadarDate(item.created_at);
+  return detected === 'Sin fecha' ? detected : `Detectado el ${detected}`;
+}
+
 export function formatTemaCode(temaId: number): string {
   return `T${String(temaId).padStart(2, '0')}`;
 }

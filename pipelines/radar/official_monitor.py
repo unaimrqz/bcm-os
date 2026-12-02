@@ -12,9 +12,9 @@ import logging
 import re
 import unicodedata
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import Optional
+from typing import Optional, Sequence
 from urllib.parse import urljoin, urlparse, urlunparse
 
 import requests
@@ -60,8 +60,70 @@ BOCM_CAM_AFFINITY_TERMS = (
     "cuerpo de bomberos de la comunidad de madrid",
 )
 
+# Excluir cualquier anuncio de contratación pública / licitación / contrato en BOCM
+# (se evalúa sobre texto normalizado sin acentos y en minúsculas)
+BOCM_CONTRACT_EXCLUDE_RE = re.compile(
+    r"\b(?:"
+    r"licitacion(?:es)?|licitador(?:es)?|"
+    r"contratacion|contratante|perfil\s+d?el\s+contratante|"
+    r"mesa\s+de\s+contratacion|expediente\s+de\s+contratacion|"
+    r"anuncio\s+previo(?:\s+de\s+contrato)?|"
+    r"acuerdo\s+marco|"
+    r"pliegos?\s+de\s+(?:clausulas|prescripciones)|"
+    r"valor\s+estimado(?:\s+del\s+contrato)?|"
+    r"presupuesto\s+base\s+de\s+licitacion|"
+    r"procedimiento\s+abierto(?:\s+simplificado)?|"
+    r"procedimiento\s+(?:negociado|restringido)|"
+    r"formalizacion\s+(?:del|de\s+los|de)\s+contratos?|"
+    r"anuncio\s+de\s+formalizacion|"
+    r"adjudicacion\s+(?:del|de\s+los|de)\s+contratos?|"
+    r"anuncio\s+de\s+adjudicacion|"
+    r"adjudica(?:r|da|do)?\s+el\s+contrato|"
+    r"contratos?\s+(?:de\s+)?(?:suministros?|servicios?|obras?|mixto|administrativo|menor|basado|privado)|"
+    r"contratos?\s+de\s+|"
+    r"suministro\s+(?:de|e\s+instalacion|y\s+)|"
+    r"ejecucion\s+de\s+obras?|"
+    r"obras?\s+de\s+(?:reforma|construccion|rehabilitacion|adecuacion|ampliacion|mejora|mantenimiento|reparacion)|"
+    r"servicios?\s+de\s+(?:mantenimiento|limpieza|vigilancia|seguridad|prevencion\s+ajeno|prevencion\s+de\s+riesgos\s+laborales|asistencia\s+tecnica|consultoria|transporte|comedor|lavanderia)|"
+    r"prorroga\s+del\s+contrato|modificacion\s+del\s+contrato|"
+    r"resolucion\s+del\s+contrato|desistimiento\s+del\s+contrato|"
+    r"subasta\s+publica"
+    r")\b",
+    re.IGNORECASE,
+)
+
+SPANISH_MONTHS: dict[str, int] = {
+    "enero": 1,
+    "febrero": 2,
+    "marzo": 3,
+    "abril": 4,
+    "mayo": 5,
+    "junio": 6,
+    "julio": 7,
+    "agosto": 8,
+    "septiembre": 9,
+    "setiembre": 9,
+    "octubre": 10,
+    "noviembre": 11,
+    "diciembre": 12,
+}
+_MONTH_GROUP = "|".join(SPANISH_MONTHS.keys())
+
 BOCM_CODE_RE = re.compile(r"(BOCM-(\d{4})(\d{2})(\d{2})-(\d+))", re.IGNORECASE)
 DMY_DATE_RE = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+ISO_DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
+SPANISH_FULL_DATE_RE = re.compile(
+    rf"\b(\d{{1,2}})\s+de\s+({_MONTH_GROUP})\s+de\s+(\d{{4}})\b",
+    re.IGNORECASE,
+)
+SPANISH_RANGE_MONTH_RE = re.compile(
+    rf"\bdel?\s+(\d{{1,2}})\s+de\s+({_MONTH_GROUP})\s+al\s+(\d{{1,2}})\s+de\s+({_MONTH_GROUP})\s+de\s+(\d{{4}})\b",
+    re.IGNORECASE,
+)
+SPANISH_RANGE_SAME_MONTH_RE = re.compile(
+    rf"\bdel?\s+(\d{{1,2}})\s+al\s+(\d{{1,2}})\s+de\s+({_MONTH_GROUP})\s+de\s+(\d{{4}})\b",
+    re.IGNORECASE,
+)
 
 NOISE_SELECTORS = (
     "script",
@@ -184,6 +246,100 @@ def _parse_bocm_code_to_iso(code: str) -> Optional[str]:
         return None
 
 
+def _safe_date(year: int, month: int, day: int) -> Optional[date]:
+    if not (2000 <= year <= 2100):
+        return None
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def extract_dates_from_text(text: str) -> list[date]:
+    """Extrae fechas válidas (DD/MM/YYYY, YYYY-MM-DD, español y códigos BOCM) de un texto."""
+    if not text:
+        return []
+
+    found: list[date] = []
+    seen: set[date] = set()
+
+    def _add(d: Optional[date]) -> None:
+        if d is not None and d not in seen:
+            seen.add(d)
+            found.append(d)
+
+    for m in BOCM_CODE_RE.finditer(text):
+        _add(_safe_date(int(m.group(2)), int(m.group(3)), int(m.group(4))))
+
+    for m in DMY_DATE_RE.finditer(text):
+        _add(_safe_date(int(m.group(3)), int(m.group(2)), int(m.group(1))))
+
+    for m in ISO_DATE_RE.finditer(text):
+        _add(_safe_date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+
+    norm = _strip_accents(text)
+    for m in SPANISH_RANGE_MONTH_RE.finditer(norm):
+        d1, m1_name, d2, m2_name, year = (
+            int(m.group(1)),
+            m.group(2).lower(),
+            int(m.group(3)),
+            m.group(4).lower(),
+            int(m.group(5)),
+        )
+        m1 = SPANISH_MONTHS.get(m1_name)
+        m2 = SPANISH_MONTHS.get(m2_name)
+        if m1 and m2:
+            start_year = year - 1 if m1 > m2 else year
+            _add(_safe_date(start_year, m1, d1))
+            _add(_safe_date(year, m2, d2))
+
+    for m in SPANISH_RANGE_SAME_MONTH_RE.finditer(norm):
+        d1, d2, m_name, year = (
+            int(m.group(1)),
+            int(m.group(2)),
+            m.group(3).lower(),
+            int(m.group(4)),
+        )
+        month = SPANISH_MONTHS.get(m_name)
+        if month:
+            _add(_safe_date(year, month, d1))
+            _add(_safe_date(year, month, d2))
+
+    for m in SPANISH_FULL_DATE_RE.finditer(norm):
+        day, m_name, year = int(m.group(1)), m.group(2).lower(), int(m.group(3))
+        month = SPANISH_MONTHS.get(m_name)
+        if month:
+            _add(_safe_date(year, month, day))
+
+    return found
+
+
+def infer_publication_date_iso(
+    text: str,
+    urls: Sequence[str] = (),
+) -> Optional[str]:
+    """Infiere la fecha más antigua/de publicación presente en texto o enlaces (ISO UTC).
+
+    Ejemplo: en un rango `09/04/2026 - 07/05/2026`, devuelve `2026-04-09T00:00:00+00:00`.
+    Si coexisten referencias a leyes antiguas (< 2020) y fechas recientes (>= 2020),
+    prioriza las fechas recientes para no atribuir la fecha de una ley histórica.
+    """
+    candidates: list[date] = []
+    for url in urls:
+        for m in BOCM_CODE_RE.finditer(url):
+            d = _safe_date(int(m.group(2)), int(m.group(3)), int(m.group(4)))
+            if d is not None:
+                candidates.append(d)
+
+    candidates.extend(extract_dates_from_text(text))
+    if not candidates:
+        return None
+
+    recent = [d for d in candidates if d.year >= 2020]
+    chosen = min(recent) if recent else min(candidates)
+    return datetime(chosen.year, chosen.month, chosen.day, tzinfo=timezone.utc).isoformat()
+
+
 def _strip_noise_elements(container: Tag) -> None:
     """Elimina scripts, menús, cookies, chatbots y bloques de noticias dinámicas del árbol."""
     for selector in NOISE_SELECTORS:
@@ -234,10 +390,17 @@ def _extract_sede_hitos(soup: BeautifulSoup, base_url: str) -> list[dict[str, ob
         body = _clean_whitespace("\n".join(desc_parts)) or _clean_whitespace(
             node.get_text("\n", strip=True)
         )
+        inferred_pub_at = (
+            infer_publication_date_iso(fecha_raw)
+            or infer_publication_date_iso(
+                f"{titulo}\n{body}",
+                urls=[l["url"] for l in links],
+            )
+        )
         hitos.append(
             {
                 "fecha": fecha_raw,
-                "published_at": _parse_dmy_to_iso(fecha_raw),
+                "published_at": inferred_pub_at,
                 "titulo": titulo,
                 "descripcion": body,
                 "links": links,
@@ -413,14 +576,17 @@ def monitor_web_oficial(
             )
         ][:15]
 
-        # Intentar extraer la fecha más reciente desde enlaces BOCM embebidos en la página
+        # Intentar extraer la fecha desde enlaces BOCM embebidos o inferirla del texto principal
         latest_pub_iso: Optional[str] = None
         for link in relevant_links:
             iso = _parse_bocm_code_to_iso(link["url"])
             if iso and (latest_pub_iso is None or iso > latest_pub_iso):
                 latest_pub_iso = iso
         if not latest_pub_iso:
-            latest_pub_iso = _parse_dmy_to_iso(main_text)
+            latest_pub_iso = infer_publication_date_iso(
+                main_text,
+                urls=[l["url"] for l in relevant_links],
+            )
 
         links_block = "\n".join(f"- {l['label']}: {l['url']}" for l in relevant_links)
         raw_text = (
@@ -467,9 +633,19 @@ def monitor_web_oficial(
     )
 
 
-def _is_relevant_bocm_entry(text: str) -> bool:
-    """Valida que una disposición del BOCM corresponda a Bomberos CAM / ASEM 112."""
+def is_bocm_contract_notice(text: str) -> bool:
+    """Detecta anuncios de contratación pública, licitaciones, adjudicaciones o suministros en BOCM."""
     norm = _strip_accents(text)
+    return bool(BOCM_CONTRACT_EXCLUDE_RE.search(norm))
+
+
+def _is_relevant_bocm_entry(text: str) -> bool:
+    """Valida que una disposición del BOCM corresponda a procesos selectivos o normativa CBCM."""
+    norm = _strip_accents(text)
+    # Descartar siempre contratación pública, licitaciones, adjudicaciones, suministros, servicios u obras
+    if BOCM_CONTRACT_EXCLUDE_RE.search(norm):
+        return False
+
     if not any(kw in norm for kw in BOCM_INCLUDE_PATTERNS):
         return False
 
@@ -529,6 +705,8 @@ def _fetch_bocm_daily_rss(
                 pub_iso = parsedate_to_datetime(pub_date_raw).astimezone(timezone.utc).isoformat()
             except (TypeError, ValueError):
                 pub_iso = None
+        if not pub_iso:
+            pub_iso = infer_publication_date_iso(full_text, urls=[link] if link else ())
 
         entries.append(
             {
