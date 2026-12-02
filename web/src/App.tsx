@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   ClipboardCheck,
@@ -11,18 +11,20 @@ import {
   Sun,
 } from 'lucide-react';
 import { LoginView, useAuth } from './features/auth';
+import { FsrsView } from './features/fsrs';
 import {
   TemarioView,
   type EpigrafeTestTarget,
   type TemarioNavigationTarget,
 } from './features/temario';
 import { TestsView, type EpigrafeTestTrigger } from './features/tests';
+import { fetchFsrsDueCount } from './lib/fsrs';
 import { useTheme } from './lib/theme';
 
-type AppTab = 'temario' | 'tests';
+type AppTab = 'temario' | 'tests' | 'fsrs';
 
 interface NavItem {
-  id: AppTab | 'fsrs' | 'radar';
+  id: AppTab | 'radar';
   label: string;
   icon: typeof BookOpen;
   disabled?: boolean;
@@ -32,13 +34,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'temario', label: 'Temario', icon: BookOpen },
   { id: 'tests', label: 'Tests', icon: ClipboardCheck },
-  {
-    id: 'fsrs',
-    label: 'FSRS',
-    icon: Layers,
-    disabled: true,
-    comingSoonTag: 'T1.5',
-  },
+  { id: 'fsrs', label: 'FSRS', icon: Layers },
   {
     id: 'radar',
     label: 'Radar',
@@ -54,6 +50,9 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>('temario');
   const [testsMounted, setTestsMounted] = useState(false);
+  const [fsrsMounted, setFsrsMounted] = useState(false);
+  const [fsrsDueCount, setFsrsDueCount] = useState(0);
+  const [fsrsRefreshNonce, setFsrsRefreshNonce] = useState(0);
   const [epigrafeTrigger, setEpigrafeTrigger] =
     useState<EpigrafeTestTrigger | null>(null);
   const [temarioNavTarget, setTemarioNavTarget] =
@@ -61,9 +60,28 @@ export default function App() {
 
   const navNonceRef = useRef(0);
 
+  const refreshDueCount = useCallback(async () => {
+    try {
+      const count = await fetchFsrsDueCount();
+      setFsrsDueCount(count);
+    } catch {
+      // Silencioso para no bloquear la navegación si falla el conteo auxiliar
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!auth.session) {
+      setFsrsDueCount(0);
+      return;
+    }
+    void refreshDueCount();
+  }, [auth.session, refreshDueCount]);
+
   const handleSelectTab = useCallback((tab: AppTab) => {
     if (tab === 'tests') {
       setTestsMounted(true);
+    } else if (tab === 'fsrs') {
+      setFsrsMounted(true);
     }
     setActiveTab(tab);
   }, []);
@@ -89,6 +107,11 @@ export default function App() {
     []
   );
 
+  const handleFsrsEnqueued = useCallback(() => {
+    setFsrsRefreshNonce((n) => n + 1);
+    void refreshDueCount();
+  }, [refreshDueCount]);
+
   if (auth.loading) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-canvas text-ink-secondary">
@@ -106,6 +129,8 @@ export default function App() {
   if (!auth.session) {
     return <LoginView theme={theme} onToggleTheme={toggleTheme} />;
   }
+
+  const formattedDueBadge = fsrsDueCount > 99 ? '99+' : String(fsrsDueCount);
 
   return (
     <div className="min-h-dvh bg-canvas text-ink">
@@ -133,6 +158,7 @@ export default function App() {
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const isActive = !item.disabled && activeTab === item.id;
+                const showFsrsBadge = item.id === 'fsrs' && fsrsDueCount > 0;
 
                 if (item.disabled) {
                   return (
@@ -174,6 +200,14 @@ export default function App() {
                       strokeWidth={1.75}
                     />
                     <span>{item.label}</span>
+                    {showFsrsBadge && (
+                      <span
+                        aria-label={`${fsrsDueCount} tarjetas pendientes`}
+                        className="rounded-full bg-accent px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white tabular-nums"
+                      >
+                        {formattedDueBadge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -234,6 +268,18 @@ export default function App() {
               isActive={activeTab === 'tests'}
               epigrafeTrigger={epigrafeTrigger}
               onOpenInTemario={handleOpenInTemario}
+              onFsrsEnqueued={handleFsrsEnqueued}
+            />
+          </div>
+        )}
+
+        {fsrsMounted && (
+          <div className={activeTab === 'fsrs' ? 'block' : 'hidden'}>
+            <FsrsView
+              isActive={activeTab === 'fsrs'}
+              refreshNonce={fsrsRefreshNonce}
+              onDueCountChange={setFsrsDueCount}
+              onOpenInTemario={handleOpenInTemario}
             />
           </div>
         )}
@@ -248,6 +294,7 @@ export default function App() {
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = !item.disabled && activeTab === item.id;
+            const showFsrsBadge = item.id === 'fsrs' && fsrsDueCount > 0;
 
             if (item.disabled) {
               return (
@@ -274,7 +321,17 @@ export default function App() {
                     : 'text-ink-secondary hover:text-ink'
                 }`}
               >
-                <Icon className="h-4 w-4" strokeWidth={1.75} />
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon className="h-4 w-4" strokeWidth={1.75} />
+                  {showFsrsBadge && (
+                    <span
+                      aria-label={`${fsrsDueCount} tarjetas pendientes`}
+                      className="absolute -top-1.5 -right-3 min-w-4 rounded-full bg-accent px-1 py-0.5 text-center font-mono text-[9px] font-semibold leading-none text-white tabular-nums"
+                    >
+                      {formattedDueBadge}
+                    </span>
+                  )}
+                </span>
                 <span>{item.label}</span>
               </button>
             );

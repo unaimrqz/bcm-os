@@ -50,6 +50,7 @@ interface TestsViewProps {
   isActive?: boolean;
   epigrafeTrigger?: EpigrafeTestTrigger | null;
   onOpenInTemario?: (temaId: number, epigrafeId: string) => void;
+  onFsrsEnqueued?: () => void;
 }
 
 type ScreenState =
@@ -85,6 +86,7 @@ export function TestsView({
   isActive = true,
   epigrafeTrigger = null,
   onOpenInTemario,
+  onFsrsEnqueued,
 }: TestsViewProps) {
   const [catalogState, setCatalogState] = useState<
     | { status: 'loading' }
@@ -493,6 +495,7 @@ export function TestsView({
           }}
           onPeekEpigrafe={handlePeekEpigrafe}
           onOpenInTemario={onOpenInTemario}
+          onFsrsEnqueued={onFsrsEnqueued}
         />
       )}
 

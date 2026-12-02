@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -8,6 +8,7 @@ import {
   Clock,
   ExternalLink,
   Flag,
+  Layers,
   Loader2,
   Quote,
   RefreshCw,
@@ -16,6 +17,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { Pregunta, Tema } from '../../lib/database.types';
+import {
+  enqueueQuestionsToFsrs,
+  type EnqueueQuestionsResult,
+} from '../../lib/fsrs';
 import {
   computeSessionBreakdowns,
   formatDecimalEs,
@@ -53,6 +58,7 @@ interface TestResultsViewProps {
   onBackToHistory?: () => void;
   onPeekEpigrafe: (epigrafeId: string, temaId: number) => void;
   onOpenInTemario?: (temaId: number, epigrafeId: string) => void;
+  onFsrsEnqueued?: () => void;
 }
 
 export function TestResultsView({
@@ -67,6 +73,7 @@ export function TestResultsView({
   onBackToHistory,
   onPeekEpigrafe,
   onOpenInTemario,
+  onFsrsEnqueued,
 }: TestResultsViewProps) {
   const score = useMemo(
     () => summarizeReviewedItems(session.items),
@@ -83,6 +90,17 @@ export function TestResultsView({
     if (initialFilter === 'fallos' && score.fallos === 0) return 'todas';
     return initialFilter;
   });
+
+  const [fsrsStatus, setFsrsStatus] = useState<
+    | { kind: 'idle' }
+    | { kind: 'sending' }
+    | { kind: 'done'; result: EnqueueQuestionsResult }
+    | { kind: 'error'; message: string }
+  >({ kind: 'idle' });
+
+  useEffect(() => {
+    setFsrsStatus({ kind: 'idle' });
+  }, [session.sesionId, session.finishedAt]);
 
   const doubtfulCount = useMemo(
     () => session.items.filter((i) => i.marcadaDudosa).length,
@@ -115,6 +133,40 @@ export function TestResultsView({
         .map((i) => i.pregunta),
     [session.items]
   );
+
+  const fsrsCandidates = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ preguntaId: string; epigrafeId: string | null }> = [];
+    for (const item of session.items) {
+      const isFailed = item.respuestaDada !== null && !item.esCorrecta;
+      if (!isFailed && !item.marcadaDudosa) continue;
+      if (seen.has(item.pregunta.id)) continue;
+      seen.add(item.pregunta.id);
+      list.push({
+        preguntaId: item.pregunta.id,
+        epigrafeId: item.pregunta.epigrafe_id,
+      });
+    }
+    return list;
+  }, [session.items]);
+
+  const handleSendToFsrs = async () => {
+    if (fsrsCandidates.length === 0 || fsrsStatus.kind === 'sending') return;
+    setFsrsStatus({ kind: 'sending' });
+    try {
+      const result = await enqueueQuestionsToFsrs(fsrsCandidates);
+      setFsrsStatus({ kind: 'done', result });
+      onFsrsEnqueued?.();
+    } catch (err) {
+      setFsrsStatus({
+        kind: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'No se pudieron enviar las preguntas a FSRS.',
+      });
+    }
+  };
 
   const filterOptions: Array<{
     key: ReviewFilter;
@@ -273,27 +325,90 @@ export function TestResultsView({
       </section>
 
       {/* Acciones rápidas tras corregir */}
-      <div className="flex flex-wrap gap-2">
-        {failedQuestions.length > 0 && onRepeatFailed && (
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap gap-2">
+          {failedQuestions.length > 0 && onRepeatFailed && (
+            <button
+              type="button"
+              onClick={() => onRepeatFailed(failedQuestions)}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <RotateCcw className="h-4 w-4" strokeWidth={1.75} />
+              <span className="tabular-nums">
+                Repetir solo fallos ({failedQuestions.length})
+              </span>
+            </button>
+          )}
+
+          {fsrsCandidates.length > 0 && (
+            <button
+              type="button"
+              disabled={fsrsStatus.kind === 'sending'}
+              onClick={() => void handleSendToFsrs()}
+              className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-md border px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 ${
+                fsrsStatus.kind === 'done'
+                  ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D] dark:border-[#1E3A28] dark:bg-[#102217] dark:text-[#86EFAC]'
+                  : 'border-edge bg-surface text-ink hover:border-edge-strong hover:bg-subtle'
+              }`}
+            >
+              {fsrsStatus.kind === 'sending' ? (
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
+              ) : fsrsStatus.kind === 'done' ? (
+                <CheckCircle2 className="h-4 w-4" strokeWidth={1.75} />
+              ) : (
+                <Layers
+                  className="h-4 w-4 text-accent dark:text-red-400"
+                  strokeWidth={1.75}
+                />
+              )}
+              <span className="tabular-nums">
+                {fsrsStatus.kind === 'sending'
+                  ? 'Enviando a FSRS...'
+                  : fsrsStatus.kind === 'done'
+                    ? 'Enviado a FSRS'
+                    : `Enviar fallos y dudosas a FSRS (${fsrsCandidates.length})`}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={() => onRepeatFailed(failedQuestions)}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            onClick={onBackToConfigurator}
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-edge bg-surface px-4 text-sm font-medium text-ink transition-colors hover:border-edge-strong hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <RotateCcw className="h-4 w-4" strokeWidth={1.75} />
-            <span className="tabular-nums">
-              Repetir solo fallos ({failedQuestions.length})
-            </span>
+            <span>Configurar nuevo test</span>
           </button>
+        </div>
+
+        {fsrsStatus.kind === 'done' && (
+          <div className="flex items-center gap-2 rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2 text-xs text-[#15803D] dark:border-[#1E3A28] dark:bg-[#102217] dark:text-[#86EFAC]">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+            <span className="font-mono tabular-nums">
+              {fsrsStatus.result.added > 0
+                ? `${fsrsStatus.result.added} ${
+                    fsrsStatus.result.added === 1
+                      ? 'pregunta añadida'
+                      : 'preguntas añadidas'
+                  } a la cola FSRS`
+                : 'Todas las preguntas ya estaban en la cola FSRS'}
+              {fsrsStatus.result.added > 0 &&
+              fsrsStatus.result.alreadyInQueue > 0
+                ? ` · ${fsrsStatus.result.alreadyInQueue} ya en cola`
+                : ''}
+              .
+            </span>
+          </div>
         )}
 
-        <button
-          type="button"
-          onClick={onBackToConfigurator}
-          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-edge bg-surface px-4 text-sm font-medium text-ink transition-colors hover:border-edge-strong hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        >
-          <span>Configurar nuevo test</span>
-        </button>
+        {fsrsStatus.kind === 'error' && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-xs text-[#B91C1C] dark:border-[#4A2125] dark:bg-[#261315] dark:text-[#FCA5A5]"
+          >
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+            <span>{fsrsStatus.message}</span>
+          </div>
+        )}
       </div>
 
       {/* Desglose por Tema / Epígrafe */}
