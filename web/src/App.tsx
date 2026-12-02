@@ -13,6 +13,10 @@ import {
 import { LoginView, useAuth } from './features/auth';
 import { FsrsView } from './features/fsrs';
 import {
+  RadarView,
+  fetchUnreadOfficialRadarCount,
+} from './features/radar';
+import {
   TemarioView,
   type EpigrafeTestTarget,
   type TemarioNavigationTarget,
@@ -21,27 +25,19 @@ import { TestsView, type EpigrafeTestTrigger } from './features/tests';
 import { fetchFsrsDueCount } from './lib/fsrs';
 import { useTheme } from './lib/theme';
 
-type AppTab = 'temario' | 'tests' | 'fsrs';
+type AppTab = 'temario' | 'tests' | 'fsrs' | 'radar';
 
 interface NavItem {
-  id: AppTab | 'radar';
+  id: AppTab;
   label: string;
   icon: typeof BookOpen;
-  disabled?: boolean;
-  comingSoonTag?: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'temario', label: 'Temario', icon: BookOpen },
   { id: 'tests', label: 'Tests', icon: ClipboardCheck },
   { id: 'fsrs', label: 'FSRS', icon: Layers },
-  {
-    id: 'radar',
-    label: 'Radar',
-    icon: Radio,
-    disabled: true,
-    comingSoonTag: 'S2',
-  },
+  { id: 'radar', label: 'Radar', icon: Radio },
 ];
 
 export default function App() {
@@ -51,7 +47,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('temario');
   const [testsMounted, setTestsMounted] = useState(false);
   const [fsrsMounted, setFsrsMounted] = useState(false);
+  const [radarMounted, setRadarMounted] = useState(false);
   const [fsrsDueCount, setFsrsDueCount] = useState(0);
+  const [radarUnreadOfficialCount, setRadarUnreadOfficialCount] = useState(0);
   const [fsrsRefreshNonce, setFsrsRefreshNonce] = useState(0);
   const [epigrafeTrigger, setEpigrafeTrigger] =
     useState<EpigrafeTestTrigger | null>(null);
@@ -69,19 +67,32 @@ export default function App() {
     }
   }, []);
 
+  const refreshRadarUnreadCount = useCallback(async () => {
+    try {
+      const count = await fetchUnreadOfficialRadarCount();
+      setRadarUnreadOfficialCount(count);
+    } catch {
+      // Silencioso para no bloquear la navegación si falla el conteo auxiliar
+    }
+  }, []);
+
   useEffect(() => {
     if (!auth.session) {
       setFsrsDueCount(0);
+      setRadarUnreadOfficialCount(0);
       return;
     }
     void refreshDueCount();
-  }, [auth.session, refreshDueCount]);
+    void refreshRadarUnreadCount();
+  }, [auth.session, refreshDueCount, refreshRadarUnreadCount]);
 
   const handleSelectTab = useCallback((tab: AppTab) => {
     if (tab === 'tests') {
       setTestsMounted(true);
     } else if (tab === 'fsrs') {
       setFsrsMounted(true);
+    } else if (tab === 'radar') {
+      setRadarMounted(true);
     }
     setActiveTab(tab);
   }, []);
@@ -131,6 +142,8 @@ export default function App() {
   }
 
   const formattedDueBadge = fsrsDueCount > 99 ? '99+' : String(fsrsDueCount);
+  const formattedRadarBadge =
+    radarUnreadOfficialCount > 99 ? '99+' : String(radarUnreadOfficialCount);
 
   return (
     <div className="min-h-dvh bg-canvas text-ink">
@@ -157,33 +170,16 @@ export default function App() {
             >
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
-                const isActive = !item.disabled && activeTab === item.id;
+                const isActive = activeTab === item.id;
                 const showFsrsBadge = item.id === 'fsrs' && fsrsDueCount > 0;
-
-                if (item.disabled) {
-                  return (
-                    <span
-                      key={item.id}
-                      aria-disabled="true"
-                      title={`Próximamente (${item.comingSoonTag})`}
-                      className="inline-flex min-h-9 cursor-not-allowed items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-ink-muted opacity-60"
-                    >
-                      <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      <span>{item.label}</span>
-                      {item.comingSoonTag && (
-                        <span className="rounded bg-subtle px-1 py-0.5 font-mono text-[10px] tabular-nums">
-                          {item.comingSoonTag}
-                        </span>
-                      )}
-                    </span>
-                  );
-                }
+                const showRadarBadge =
+                  item.id === 'radar' && radarUnreadOfficialCount > 0;
 
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => handleSelectTab(item.id as AppTab)}
+                    onClick={() => handleSelectTab(item.id)}
                     aria-current={isActive ? 'page' : undefined}
                     className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
                       isActive
@@ -206,6 +202,14 @@ export default function App() {
                         className="rounded-full bg-accent px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white tabular-nums"
                       >
                         {formattedDueBadge}
+                      </span>
+                    )}
+                    {showRadarBadge && (
+                      <span
+                        aria-label={`${radarUnreadOfficialCount} alertas oficiales sin leer`}
+                        className="rounded-full bg-accent px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white tabular-nums"
+                      >
+                        {formattedRadarBadge}
                       </span>
                     )}
                   </button>
@@ -283,6 +287,15 @@ export default function App() {
             />
           </div>
         )}
+
+        {radarMounted && (
+          <div className={activeTab === 'radar' ? 'block' : 'hidden'}>
+            <RadarView
+              isActive={activeTab === 'radar'}
+              onUnreadOfficialCountChange={setRadarUnreadOfficialCount}
+            />
+          </div>
+        )}
       </div>
 
       {/* Barra inferior fija en móvil con safe-area-inset-bottom */}
@@ -293,27 +306,16 @@ export default function App() {
         <div className="grid h-14 grid-cols-4">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const isActive = !item.disabled && activeTab === item.id;
+            const isActive = activeTab === item.id;
             const showFsrsBadge = item.id === 'fsrs' && fsrsDueCount > 0;
-
-            if (item.disabled) {
-              return (
-                <span
-                  key={item.id}
-                  aria-disabled="true"
-                  className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-ink-muted opacity-50"
-                >
-                  <Icon className="h-4 w-4" strokeWidth={1.75} />
-                  <span>{item.label}</span>
-                </span>
-              );
-            }
+            const showRadarBadge =
+              item.id === 'radar' && radarUnreadOfficialCount > 0;
 
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => handleSelectTab(item.id as AppTab)}
+                onClick={() => handleSelectTab(item.id)}
                 aria-current={isActive ? 'page' : undefined}
                 className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
                   isActive
@@ -329,6 +331,14 @@ export default function App() {
                       className="absolute -top-1.5 -right-3 min-w-4 rounded-full bg-accent px-1 py-0.5 text-center font-mono text-[9px] font-semibold leading-none text-white tabular-nums"
                     >
                       {formattedDueBadge}
+                    </span>
+                  )}
+                  {showRadarBadge && (
+                    <span
+                      aria-label={`${radarUnreadOfficialCount} alertas oficiales sin leer`}
+                      className="absolute -top-1.5 -right-3 min-w-4 rounded-full bg-accent px-1 py-0.5 text-center font-mono text-[9px] font-semibold leading-none text-white tabular-nums"
+                    >
+                      {formattedRadarBadge}
                     </span>
                   )}
                 </span>
