@@ -23,3 +23,16 @@ export interface SaveNotesResult {
   ok: boolean;
   error?: string;
 }
+
+export interface EpigrafeTestTarget {
+  epigrafeId: string;
+  temaId: number;
+  codigoJerarquico: string;
+  titulo: string;
+}
+
+export interface TemarioNavigationTarget {
+  temaId: number;
+  epigrafeId: string;
+  nonce: number;
+}

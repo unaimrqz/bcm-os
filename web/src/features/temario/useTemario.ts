@@ -8,9 +8,40 @@ import type {
 } from './types';
 
 const LAST_TEMA_STORAGE_KEY = 'bcm-os-temario-last-tema';
+const EPIGRAFES_PAGE_SIZE = 1000;
 
 const EPIGRAFE_READER_COLUMNS =
   'id, tema_id, orden, codigo_jerarquico, titulo, contenido_md, pagina_pdf, correccion_oficial, notas_personales, mnemotecnia, updated_at';
+
+async function fetchAllEpigrafeIndex(): Promise<EpigrafeIndexItem[]> {
+  const allRows: EpigrafeIndexItem[] = [];
+  let from = 0;
+
+  while (true) {
+    const to = from + EPIGRAFES_PAGE_SIZE - 1;
+    const { data, error } = await supabase
+      .from('epigrafes')
+      .select('id, tema_id, orden, codigo_jerarquico, titulo')
+      .order('tema_id', { ascending: true })
+      .order('orden', { ascending: true })
+      .range(from, to);
+
+    if (error) {
+      break;
+    }
+
+    const batch = (data ?? []) as EpigrafeIndexItem[];
+    allRows.push(...batch);
+
+    if (batch.length < EPIGRAFES_PAGE_SIZE) {
+      break;
+    }
+
+    from += EPIGRAFES_PAGE_SIZE;
+  }
+
+  return allRows;
+}
 
 function readStoredTemaId(): number | null {
   if (typeof window === 'undefined') return null;
@@ -76,13 +107,9 @@ export function useTemario() {
 
     setCatalog({ status: 'loading' });
 
-    const [temasRes, indexRes] = await Promise.all([
+    const [temasRes, epigrafeIndex] = await Promise.all([
       supabase.from('temas').select('*').order('id', { ascending: true }),
-      supabase
-        .from('epigrafes')
-        .select('id, tema_id, orden, codigo_jerarquico, titulo')
-        .order('tema_id', { ascending: true })
-        .order('orden', { ascending: true }),
+      fetchAllEpigrafeIndex(),
     ]);
 
     if (temasRes.error) {
@@ -91,9 +118,6 @@ export function useTemario() {
     }
 
     const temas = temasRes.data ?? [];
-    const epigrafeIndex: EpigrafeIndexItem[] = indexRes.error
-      ? []
-      : (indexRes.data ?? []);
 
     setCatalog({ status: 'ready', temas, epigrafeIndex });
 

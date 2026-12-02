@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -16,10 +16,24 @@ import {
 import { BLOQUE_META, formatTemaNumber } from './constants';
 import { EpigrafeCard } from './EpigrafeCard';
 import { TemaSidebar } from './TemaSidebar';
-import type { BloqueFilter } from './types';
+import type {
+  BloqueFilter,
+  EpigrafeTestTarget,
+  TemarioNavigationTarget,
+} from './types';
 import { useTemario } from './useTemario';
 
-export function TemarioView() {
+interface TemarioViewProps {
+  isActive?: boolean;
+  navigationTarget?: TemarioNavigationTarget | null;
+  onStartEpigrafeTest?: (target: EpigrafeTestTarget) => void;
+}
+
+export function TemarioView({
+  isActive = true,
+  navigationTarget = null,
+  onStartEpigrafeTest,
+}: TemarioViewProps) {
   const {
     catalog,
     detail,
@@ -93,7 +107,7 @@ export function TemarioView() {
 
   // Ejecuta el scroll diferido cuando terminan de cargar los epígrafes del tema
   useEffect(() => {
-    if (!pendingEpigrafeId || detail.status !== 'ready') return;
+    if (!isActive || !pendingEpigrafeId || detail.status !== 'ready') return;
     const exists = detail.epigrafes.some((ep) => ep.id === pendingEpigrafeId);
     if (!exists) {
       setPendingEpigrafeId(null);
@@ -105,7 +119,7 @@ export function TemarioView() {
       setPendingEpigrafeId(null);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [pendingEpigrafeId, detail, scrollToEpigrafe]);
+  }, [isActive, pendingEpigrafeId, detail, scrollToEpigrafe]);
 
   const handleSelectTema = useCallback(
     (temaId: number, epigrafeId?: string) => {
@@ -131,6 +145,27 @@ export function TemarioView() {
     },
     [closeMobileDrawer, scrollToEpigrafe, selectTema, selectedTemaId]
   );
+
+  // Navegación externa (ej: desde el Motor de Tests hacia un epígrafe concreto)
+  const handledNavNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!navigationTarget || !isActive) return;
+    if (handledNavNonceRef.current === navigationTarget.nonce) return;
+    handledNavNonceRef.current = navigationTarget.nonce;
+
+    closeMobileDrawer();
+    setTocOpen(false);
+    if (navigationTarget.temaId !== selectedTemaId) {
+      selectTema(navigationTarget.temaId);
+    }
+    setPendingEpigrafeId(navigationTarget.epigrafeId);
+  }, [
+    navigationTarget,
+    isActive,
+    selectedTemaId,
+    selectTema,
+    closeMobileDrawer,
+  ]);
 
   const { prevTema, nextTema } = useMemo(() => {
     if (catalog.status !== 'ready' || selectedTemaId === null) {
@@ -571,6 +606,7 @@ export function TemarioView() {
                                 highlightedEpigrafeId === epigrafe.id
                               }
                               onSaveNotes={saveEpigrafeNotes}
+                              onStartEpigrafeTest={onStartEpigrafeTest}
                             />
                           ))}
                         </div>
