@@ -39,7 +39,7 @@ DEFAULT_RSS_TIMEOUT = 15
 DEFAULT_YTDLP_TIMEOUT = 25
 MAX_TRANSCRIPT_CHARS = 6500
 
-# Títulos puramente promocionales / testimonios comerciales a descartar de entrada
+# Títulos puramente promocionales / testimonios comerciales a descartar si no aportan contenido didáctico
 PROMO_PATTERNS = (
     "nuestros alumnos hablan",
     "nuestro alumn@s hablan",
@@ -51,9 +51,149 @@ PROMO_PATTERNS = (
     "matricula abierta",
     "aqui tienes asegurada tu plaza",
     "aqui lo tienes todo",
+    "plazas limitadas",
+    "compra nuestro curso",
 )
 
-# Señales fuertes específicas de Bomberos / CBCM / OEP
+# Técnicas de estudio, repaso, psicología de examen, penalización, lectura y mnemotecnias (SIEMPRE transferibles)
+TRANSFERABLE_STUDY_TERMS = (
+    "tecnica de estudio",
+    "tecnicas de estudio",
+    "sistema de repaso",
+    "sistemas de repaso",
+    "metodo de estudio",
+    "como estudiar",
+    "como repasar",
+    "repaso espaciado",
+    "repeticion espaciada",
+    "curva del olvido",
+    "anki",
+    "flashcard",
+    "flashcards",
+    "mnemotecnia",
+    "mnemotecnias",
+    "regla mnemotecnica",
+    "palacio de la memoria",
+    "memorizar",
+    "memorizacion",
+    "psicologia de examen",
+    "psicologia del opositor",
+    "gestion de penalizacion",
+    "penalizacion",
+    "arriesgar en el test",
+    "cuando arriesgar",
+    "estrategia de examen",
+    "estrategias de examen",
+    "estrategia de test",
+    "estrategia de lectura",
+    "estrategias de lectura",
+    "lectura comprensiva",
+    "lectura rapida",
+    "gestion del tiempo",
+    "ansiedad en el examen",
+    "nervios en el examen",
+    "hacer test",
+    "fallos en el test",
+    "planificar el estudio",
+    "planificacion de estudio",
+    "rutina de estudio",
+    "sistema de vueltas",
+    "metodo arrastre",
+    "subrayado",
+    "esquemas",
+)
+
+# Conceptos técnicos y operativos comunes al temario oficial CBCM (Temas 3, 5, 7, 10–35)
+COMMON_TECH_OP_TERMS = (
+    "calor latente",
+    "naturaleza del fuego",
+    "triangulo del fuego",
+    "tetraedro del fuego",
+    "fuego",
+    "incendio",
+    "incendios",
+    "flashover",
+    "backdraft",
+    "ventilacion tactica",
+    "ventilacion",
+    "espuma",
+    "espumogeno",
+    "agente extintor",
+    "agentes extintores",
+    "hidraulica",
+    "perdida de carga",
+    "perdidas de carga",
+    "caudal",
+    "presion en mangueras",
+    "bomba centrifuga",
+    "bernoulli",
+    "torricelli",
+    "construccion",
+    "apeos",
+    "apuntalamiento",
+    "puntal",
+    "colapso estructural",
+    "soporte vital",
+    "svb",
+    "rcp",
+    "desa",
+    "dea",
+    "torniquete",
+    "hemorragia",
+    "triaje",
+    "excarcelacion",
+    "accidente de trafico",
+    "accidentes de trafico",
+    "rat ",
+    " rat",
+    "rbq",
+    "nbq",
+    "mercancias peligrosas",
+    "adr",
+    "bleve",
+    "riesgo electrico",
+    "alta tension",
+    "baja tension",
+    "arco electrico",
+    "trabajos verticales",
+    "rescate vertical",
+    "verticales",
+    "nudos",
+    "polipasto",
+    "polea",
+    "cuerda semiestatica",
+    "conduccion segura",
+    "conduccion en emergencias",
+    "carne de camion",
+    "carne c+e",
+    "suministros de gas",
+    "gas natural",
+    "glp",
+    "ascensor",
+    "ascensores",
+    "apertura forzosa",
+    "aperturas forzosas",
+    "rescate acuatico",
+    "rescate",
+    "mecanica basica",
+    "comunicaciones",
+    "tetra",
+    "psicologia para intervinientes",
+    "conductas autoliticas",
+    "apeos de arbolado",
+    "motosierra",
+    "abejas",
+    "vespa velutina",
+    "cte",
+    "db-si",
+    "db si",
+    "proteccion civil",
+    "prevencion de riesgos",
+    "prl",
+    "epi",
+)
+
+# Señales fuertes específicas de Bomberos / CBCM
 FIREFIGHTER_TERMS = (
     "bombero",
     "bomberos",
@@ -63,56 +203,62 @@ FIREFIGHTER_TERMS = (
     "cecop",
     "operador de bomberos",
     "parque de bomberos",
-    "carne de camion",
-    "carne c+e",
-    "calor latente",
-    "espuma",
-    "hidraulica",
-    "fuego",
-    "incendio",
-    "rescate",
     "oficio",
-)
+) + COMMON_TECH_OP_TERMS
 
-# Señales de Madrid / CAM
-MADRID_TERMS = (
+# Señales estrictas de Comunidad de Madrid / CBCM (NO incluye Ayuntamiento de Madrid)
+CBCM_MADRID_TERMS = (
     "comunidad de madrid",
     "bomberos cam",
+    "bombero cam",
+    "cbcm",
+    "asem 112",
+    "asem112",
+    "platercam",
+    "decreto legislativo 1/2006",
+    "dl 1/2006",
+    "bocm",
+    "orden 877/2026",
+    "orden 2780/2023",
+    "orden 122/2022",
     " cam ",
     "cam:",
-    "madrid",
-    "bocm",
-    "asem",
 )
 
-# Señales transversales útiles (técnicas de estudio, test, legislación común del Bloque I)
-STUDY_AND_LAW_TERMS = (
-    "tecnica de estudio",
-    "tecnicas de estudio",
-    "mnemotecnia",
-    "memorizar",
+# Alias mantenido por compatibilidad con imports/tests existentes
+MADRID_TERMS = CBCM_MADRID_TERMS
+
+# Legislación común del Bloque I CBCM (Temas 1, 2, 3, 5) y exámenes/pruebas
+COMMON_BLOQUE1_LAW_TERMS = (
+    "ley 39/2015",
+    "ley 40/2015",
+    "trebep",
+    "constitucion espanola",
+    "igualdad",
+    "ley 17/2015",
+)
+
+EXAM_PRACTICE_TERMS = (
     "simulacro",
     "preguntas oficiales",
     "pregunta oficial",
     "pregunta de examen",
+    "pruebas fisicas",
+    "psicotecnico",
+    "psicotecnicos",
+)
+
+# Alias legado de términos combinados
+STUDY_AND_LAW_TERMS = TRANSFERABLE_STUDY_TERMS + COMMON_BLOQUE1_LAW_TERMS + EXAM_PRACTICE_TERMS + (
     "nota de corte",
     "notas de corte",
     "convocatoria",
     "oep",
     "plazas",
-    "pruebas fisicas",
-    "psicotecnico",
-    "psicotecnicos",
-    "ley 39/2015",
-    "ley 40/2015",
-    "trebep",
-    "constitucion espanola",
-    "prevencion de riesgos",
-    "igualdad",
     "tribunal",
 )
 
-# Otras oposiciones ajenas para filtrar canales generalistas (p. ej. Formación Ninja general)
+# Otros cuerpos, administraciones municipales o legislación ajena al ámbito autonómico CBCM
 OTHER_CORPS_TERMS = (
     "policia nacional",
     "guardia civil",
@@ -131,6 +277,50 @@ OTHER_CORPS_TERMS = (
     "enfermeria",
     "maestros",
     "tropas y marineria",
+    "ayuntamiento de madrid",
+    "ayto. de madrid",
+    "ayto de madrid",
+    "bomberos ayto",
+    "bomberos ayuntamiento",
+    "bomberos del ayuntamiento",
+    "bomberos barcelona",
+    "bomberos generalitat",
+    "bombers de la generalitat",
+    "bomberos valencia",
+    "bomberos de valencia",
+    "bomberos sevilla",
+    "bomberos de sevilla",
+    "bomberos zaragoza",
+    "bomberos bilbao",
+    "bomberos andalucia",
+    "bombero en andalucia",
+    "bomberos galicia",
+    "bomberos cataluna",
+    "consorcio de bomberos",
+    "consorcio provincial",
+    "ley 7/1985",
+    "lbrl",
+    "regimen local",
+    "ordenanza municipal",
+)
+
+# Términos de trámites administrativos puros (convocatorias, listas, instancias, bases)
+PURE_ADMIN_TERMS = (
+    "convocatoria",
+    "oep",
+    "plazas",
+    "lista provisional",
+    "lista definitiva",
+    "admitidos y excluidos",
+    "plazo de instancias",
+    "instancias",
+    "bases de la convocatoria",
+    "fecha de examen",
+    "tribunal calificador",
+    "nota de corte",
+    "notas de corte",
+    "bolsa de empleo",
+    "nombramiento",
 )
 
 VTT_TIMESTAMP_RE = re.compile(r"^\d{2}:\d{2}:\d{2}\.\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}\.\d{3}")
@@ -147,40 +337,119 @@ def _is_dedicated_firefighter_channel(source: RadarSource) -> bool:
     return "bombero" in norm_name or "academia central" in norm_name
 
 
+def is_cbcm_madrid_text(title: str, text: str) -> bool:
+    """Detecta si el contenido corresponde específicamente a Bomberos Comunidad de Madrid (CBCM)."""
+    norm = f" {_strip_accents(f'{title} {text[:1500]}')} "
+    if any(term in norm for term in CBCM_MADRID_TERMS):
+        return True
+    # Mencionar 'madrid' solo cuenta como CBCM si NO habla exclusivamente del Ayuntamiento de Madrid
+    if (
+        "madrid" in norm
+        and "ayuntamiento de madrid" not in norm
+        and "ayto. de madrid" not in norm
+        and "ayto de madrid" not in norm
+        and "bomberos ayuntamiento" not in norm
+        and "bomberos ayto" not in norm
+    ):
+        if "bombero" in norm:
+            return True
+    return False
+
+
+def is_external_scope_text(title: str, text: str) -> bool:
+    """Indica si el vídeo trata sobre otra oposición, otro cuerpo o legislación externa a CBCM."""
+    norm_title = f" {_strip_accents(title)} "
+    norm_all = f" {_strip_accents(f'{title} {text[:1800]}')} "
+    has_external = any(term in norm_all for term in OTHER_CORPS_TERMS)
+    has_cbcm = is_cbcm_madrid_text(title, text)
+    if has_external and not has_cbcm:
+        return True
+    # Si el título menciona explícitamente otro cuerpo o ley local aunque la descripción mencione Madrid
+    if any(term in norm_title for term in OTHER_CORPS_TERMS) and not any(
+        term in norm_title for term in CBCM_MADRID_TERMS
+    ):
+        return True
+    return False
+
+
+def has_transferable_study_signals(text: str) -> bool:
+    """Detecta técnicas de estudio, repaso, psicología de examen, penalización, lectura o mnemotecnias."""
+    norm = f" {_strip_accents(text)} "
+    return any(term in norm for term in TRANSFERABLE_STUDY_TERMS)
+
+
+def has_common_tech_signals(text: str) -> bool:
+    """Detecta conceptos técnico-operativos comunes (fuego, hidráulica, construcción, SVB, RAT, RBQ, etc.)."""
+    norm = f" {_strip_accents(text)} "
+    return any(term in norm for term in COMMON_TECH_OP_TERMS)
+
+
 def is_relevant_video(
     source: RadarSource,
     title: str,
     description: str,
 ) -> tuple[bool, str]:
-    """Determina si un vídeo reciente aporta valor para Bomberos CAM y devuelve motivo."""
+    """Determina si un vídeo aporta valor directo (CBCM) o conocimiento transversal transferible.
+
+    Reglas:
+    - Mantiene siempre contenido específico de Bomberos Comunidad de Madrid (CBCM).
+    - NO descarta vídeos de otras oposiciones o legislación externa si contienen:
+      a) Técnicas de estudio, sistemas de repaso, psicología de examen, gestión de penalización,
+         estrategias de lectura o mnemotecnias (`tecnica_transferible`).
+      b) Conceptos técnico-operativos comunes (`tecnico_operativo_comun`).
+    - Descarta únicamente pura publicidad/promoción comercial sin valor didáctico o trámites
+      administrativos puros de otro cuerpo sin valor técnico ni pedagógico.
+    """
     norm_title = f" {_strip_accents(title)} "
     norm_desc = _strip_accents(description[:1500])
     combined = f"{norm_title} {norm_desc}"
 
-    if any(pat in norm_title for pat in PROMO_PATTERNS):
+    has_study_tech = has_transferable_study_signals(combined)
+    has_common_tech = has_common_tech_signals(combined)
+    has_cbcm = is_cbcm_madrid_text(title, description)
+    is_external = is_external_scope_text(title, description)
+
+    # 1. Descartar pura publicidad/promoción comercial sin contenido didáctico ni técnico
+    if any(pat in norm_title for pat in PROMO_PATTERNS) and not (has_study_tech or has_common_tech):
         return False, "promocional"
 
-    has_firefighter = any(term in combined for term in FIREFIGHTER_TERMS)
-    has_madrid = any(term in combined for term in MADRID_TERMS)
-    has_study_or_law = any(term in norm_title for term in STUDY_AND_LAW_TERMS) or any(
-        term in norm_desc for term in ("preguntas oficiales", "ley 39/2015", "ley 40/2015", "trebep")
+    # 2. Conservar siempre conocimiento transversal transferible (técnicas de estudio / examen / mnemotecnia)
+    if has_study_tech:
+        return True, "tecnica_transferible_externa" if is_external else "tecnica_estudio"
+
+    # 3. Conservar siempre conceptos técnico-operativos comunes aunque el vídeo hable de otro cuerpo
+    if has_common_tech:
+        return True, "tecnico_operativo_externo" if is_external else "tecnico_operativo_comun"
+
+    # 4. Conservar contenido directo de Bomberos Comunidad de Madrid (CBCM)
+    if has_cbcm:
+        return True, "cbcm_directo"
+
+    # 5. Descartar trámites administrativos puros o legislación puramente externa de otro cuerpo
+    has_pure_admin = any(term in combined for term in PURE_ADMIN_TERMS)
+    if is_external:
+        # Solo conservar de ámbito externo si es una pregunta/técnica/legislación común del Bloque I (sin ser trámite puro)
+        has_common_law = any(term in norm_title for term in COMMON_BLOQUE1_LAW_TERMS)
+        if has_common_law and not has_pure_admin:
+            return True, "legislacion_comun_externa"
+        return False, "tramite_externo_sin_valor_transferible"
+
+    # 6. Legislación común del Bloque I o práctica de examen en canales generalistas/bomberos
+    has_common_law = any(term in norm_title for term in COMMON_BLOQUE1_LAW_TERMS) or any(
+        term in norm_desc for term in ("ley 39/2015", "ley 40/2015", "trebep")
     )
-    has_other_corps = any(term in norm_title for term in OTHER_CORPS_TERMS)
+    has_exam_practice = any(term in norm_title for term in EXAM_PRACTICE_TERMS)
 
     if _is_dedicated_firefighter_channel(source):
-        # En canales dedicados a bomberos, aceptar temas de Madrid, OEP/exámenes/técnica/física
-        if has_madrid or has_firefighter or has_study_or_law:
+        if has_common_law or has_exam_practice:
+            return True, "canal_bomberos_relevante"
+        # Si es un anuncio genérico de bomberos sin especificar otro cuerpo, dejar que Gemini evalúe
+        if "bombero" in norm_title and not has_pure_admin:
             return True, "canal_bomberos_relevante"
         return False, "sin_senal_relevante"
 
-    # En canales generalistas (Formación Ninja principal):
-    # - Aceptar si habla de bomberos / CAM
-    # - O si trata legislación común del Bloque I (Ley 39/40, TREBEP, CE) / preguntas oficiales
-    #   siempre que no sea exclusivo de otro cuerpo
-    if has_firefighter and (has_madrid or has_study_or_law or "bombero" in norm_title):
-        return True, "bomberos_en_canal_general"
-    if has_study_or_law and not has_other_corps:
-        return True, "legislacion_o_tecnica_estudio"
+    if has_common_law or has_exam_practice:
+        return True, "legislacion_o_practica_comun"
     return False, "fuera_de_alcance_cbcm"
 
 
@@ -305,33 +574,24 @@ def extract_transcript_with_fallback(
 
 
 def _infer_youtube_default_categoria(title: str, text: str) -> str:
-    norm = _strip_accents(f"{title} {text[:800]}")
+    norm = _strip_accents(f"{title} {text[:1000]}")
     if any(
         k in norm
         for k in (
             "pregunta oficial",
             "preguntas oficiales",
             "pregunta de examen",
-            "calor latente",
-            "calculo de espuma",
             "test oficial",
         )
     ):
         return "pregunta_extraida"
-    if any(
-        k in norm
-        for k in (
-            "tecnica de estudio",
-            "tecnicas de estudio",
-            "mnemotecnia",
-            "memorizar",
-            "como estudiar",
-            "planificar",
-            "apretaria",
-        )
-    ):
+    if has_transferable_study_signals(norm) or "apretaria" in norm:
         return "tecnica_mnemotecnia"
-    return "alerta_convocatoria"
+    # `alerta_convocatoria` estrictamente para Comunidad de Madrid (CBCM)
+    if is_cbcm_madrid_text(title, text) and not is_external_scope_text(title, text):
+        if any(term in norm for term in PURE_ADMIN_TERMS) or "bocm" in norm:
+            return "alerta_convocatoria"
+    return "tecnica_mnemotecnia"
 
 
 def monitor_youtube_channel(
@@ -446,6 +706,7 @@ def monitor_youtube_channel(
         )
 
         default_cat = _infer_youtube_default_categoria(title, clean_text)
+        ambito_externo = is_external_scope_text(title, clean_text)
         extra_payload = {
             "tipo_fuente": "academia",
             "es_estimacion_academia": True,
@@ -455,6 +716,7 @@ def monitor_youtube_channel(
             "is_short": is_short,
             "transcript_source": transcript_source,
             "relevance_reason": relevance_reason,
+            "ambito_externo": ambito_externo,
         }
         if fallback_note:
             extra_payload["transcript_fallback_note"] = fallback_note

@@ -325,5 +325,163 @@ class Radar503AndTimeoutTests(unittest.TestCase):
         self.assertEqual(http_opts.retry_options.attempts, 1)
 
 
+class RadarTransferableKnowledgeTests(unittest.TestCase):
+    def test_external_study_technique_preserved_with_tag_and_priority_2_or_3(self) -> None:
+        from pipelines.radar.summarizer import EXTERNAL_TECHNIQUE_TAG
+        from pipelines.radar.youtube_monitor import is_relevant_video
+
+        yt_general = _make_source(
+            tipo="youtube_channel",
+            nombre="Formación Ninja | Academia de Oposiciones Online",
+            url="UCU2WFXVS-erIfpLNJ_7OW7g",
+        )
+        title = "Cómo gestionar la penalización y memorizar plazos en el test de Policía Nacional"
+        desc = "Técnica de estudio, sistema de repaso espaciado y gestión de penalización en exámenes tipo test."
+
+        relevant, reason = is_relevant_video(yt_general, title, desc)
+        self.assertTrue(relevant)
+        self.assertIn("tecnica", reason)
+
+        candidate = RawRadarCandidate(
+            source=yt_general,
+            external_id="yt:ext-study-1",
+            titulo=f"{yt_general.nombre} — {title}",
+            url_origen="https://www.youtube.com/watch?v=extstudy1",
+            raw_text=f"Título del vídeo: {title}\n\nDescripción:\n{desc}",
+            published_at="2026-12-01T10:00:00+00:00",
+            default_categoria="tecnica_mnemotecnia",
+            default_prioridad=2,
+            extra_payload={"ambito_externo": True},
+        )
+
+        # Fallback extractivo sin API key
+        fb_summarizer = RadarSummarizer(api_key="", today=TODAY_FIXTURE)
+        fb_rec = fb_summarizer.summarize(candidate)
+        self.assertIsNotNone(fb_rec)
+        assert fb_rec is not None
+        self.assertEqual(fb_rec.categoria, "tecnica_mnemotecnia")
+        self.assertIn(fb_rec.prioridad, (2, 3))
+        self.assertIn(EXTERNAL_TECHNIQUE_TAG, fb_rec.resumen_md)
+
+        # Con Gemini mockeado incluso si omite el prefijo o devuelve prioridad=1
+        gem_summarizer = RadarSummarizer(api_key="", today=TODAY_FIXTURE)
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = SimpleNamespace(
+            text=json.dumps(
+                {
+                    "relevante": True,
+                    "categoria": "tecnica_mnemotecnia",
+                    "titulo": "Gestión de penalización en tests",
+                    "resumen_md": "**Fuente academia** — Regla para decidir cuándo arriesgar en preguntas dudosas.",
+                    "tema_sugerido_id": None,
+                    "prioridad": 1,
+                    "published_date": None,
+                    "fechas_clave": [],
+                    "plazos": [],
+                    "claves": ["No arriesgar si solo descartas 1 opción con penalización -1/3"],
+                    "mnemotecnia": "Descartar 2 opciones -> contestar",
+                }
+            )
+        )
+        gem_summarizer._client = mock_client
+        gem_rec = gem_summarizer.summarize(candidate)
+        self.assertIsNotNone(gem_rec)
+        assert gem_rec is not None
+        self.assertEqual(gem_rec.categoria, "tecnica_mnemotecnia")
+        self.assertIn(gem_rec.prioridad, (2, 3))
+        self.assertIn(EXTERNAL_TECHNIQUE_TAG, gem_rec.resumen_md)
+
+    def test_external_common_technical_video_maps_tema_and_warns_cbcm_manual(self) -> None:
+        from pipelines.radar.youtube_monitor import is_relevant_video
+
+        yt_bomberos = _make_source(
+            tipo="youtube_channel",
+            nombre="Academia Central",
+            url="UCLrSCROI9Ya0vPXu7GJBSnQ",
+        )
+        title = "Hidráulica: cálculo rápido de pérdida de carga — Bomberos Generalitat"
+        desc = "Explicación de pérdida de carga en mangueras de 45 y 70 mm y presión en bomba centrífuga."
+
+        relevant, reason = is_relevant_video(yt_bomberos, title, desc)
+        self.assertTrue(relevant)
+        self.assertEqual(reason, "tecnico_operativo_externo")
+
+        candidate = RawRadarCandidate(
+            source=yt_bomberos,
+            external_id="yt:ext-tech-hidraulica",
+            titulo=f"{yt_bomberos.nombre} — {title}",
+            url_origen="https://www.youtube.com/watch?v=hidr123",
+            raw_text=f"Título del vídeo: {title}\n\nDescripción:\n{desc}",
+            published_at="2026-12-01T10:00:00+00:00",
+            default_categoria="tecnica_mnemotecnia",
+            default_prioridad=2,
+            extra_payload={"ambito_externo": True},
+        )
+        summarizer = RadarSummarizer(api_key="", today=TODAY_FIXTURE)
+        rec = summarizer.summarize(candidate)
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec.tema_sugerido_id, 15)
+        self.assertIn("manual oficial CBCM", rec.resumen_md)
+        self.assertTrue(rec.payload_json.get("contrastar_manual_cbcm"))
+
+    def test_pure_promo_and_external_admin_notices_discarded_and_never_alerta_convocatoria(self) -> None:
+        from pipelines.radar.youtube_monitor import is_relevant_video
+
+        yt_general = _make_source(
+            tipo="youtube_channel",
+            nombre="Formación Ninja | Academia de Oposiciones Online",
+            url="UCU2WFXVS-erIfpLNJ_7OW7g",
+        )
+
+        # 1) Pura publicidad comercial
+        ok_promo, reason_promo = is_relevant_video(
+            yt_general,
+            "Black Friday: 50% descuento matrícula abierta en todos nuestros cursos",
+            "Última oportunidad para apuntarte con descuento.",
+        )
+        self.assertFalse(ok_promo)
+        self.assertEqual(reason_promo, "promocional")
+
+        # 2) Trámite administrativo puro de otro cuerpo (sin técnica ni concepto técnico)
+        ok_admin, reason_admin = is_relevant_video(
+            yt_general,
+            "Convocatoria Bomberos Ayuntamiento de Sevilla: 50 plazas y plazo de instancias",
+            "Publicadas las bases y el plazo de presentación de instancias en el BOP de Sevilla.",
+        )
+        self.assertFalse(ok_admin)
+        self.assertEqual(reason_admin, "tramite_externo_sin_valor_transferible")
+
+        # 3) Incluso si llegara al summarizer y Gemini intentara marcarlo `alerta_convocatoria`, debe descartarse
+        admin_cand = RawRadarCandidate(
+            source=yt_general,
+            external_id="yt:ext-admin-sevilla",
+            titulo="Convocatoria Bomberos Ayuntamiento de Sevilla: 50 plazas y plazo de instancias",
+            url_origen="https://www.youtube.com/watch?v=sev50",
+            raw_text="Publicadas las bases y el plazo de instancias para Bomberos Ayuntamiento de Sevilla.",
+            published_at="2026-12-01T10:00:00+00:00",
+            default_categoria="alerta_convocatoria",
+            default_prioridad=2,
+        )
+        summarizer = RadarSummarizer(api_key="", today=TODAY_FIXTURE)
+        self.assertIsNone(summarizer.summarize(admin_cand))
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = SimpleNamespace(
+            text=json.dumps(
+                {
+                    "relevante": True,
+                    "categoria": "alerta_convocatoria",
+                    "titulo": "Plazas Bomberos Sevilla",
+                    "resumen_md": "**Fuente academia** — 50 plazas en Sevilla.",
+                    "tema_sugerido_id": None,
+                    "prioridad": 1,
+                }
+            )
+        )
+        summarizer._client = mock_client
+        self.assertIsNone(summarizer.summarize(admin_cand))
+
+
 if __name__ == "__main__":
     unittest.main()

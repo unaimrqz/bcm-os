@@ -31,8 +31,19 @@ from .official_monitor import (
     infer_publication_date_iso,
     is_bocm_contract_notice,
 )
+from .youtube_monitor import (
+    PROMO_PATTERNS,
+    has_common_tech_signals,
+    has_transferable_study_signals,
+    is_external_scope_text,
+)
 
 logger = logging.getLogger(__name__)
+
+EXTERNAL_TECHNIQUE_TAG = "[Ámbito externo · Técnica aplicable]"
+CBCM_MANUAL_WARNING = (
+    "Contrastar siempre con el manual oficial CBCM antes de memorizar datos o protocolos."
+)
 
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
@@ -88,34 +99,43 @@ ORDER_REF_RE = re.compile(
 )
 PLAZAS_RE = re.compile(r"\b(\d{1,4})\s+plazas\b", re.IGNORECASE)
 
-# Mapa ligero de palabras clave -> tema_id (1..35) para el fallback determinista
+# Mapa de palabras clave -> tema_id (1..35) para clasificación y refuerzo determinista
 TEMA_KEYWORD_HINTS: tuple[tuple[int, tuple[str, ...]], ...] = (
     (1, ("trebep", "estatuto basico del empleado", "ley 39/2015", "ley 40/2015", "constitucion espanola", "procedimiento administrativo")),
     (2, ("ley de igualdad", "violencia de genero", "igualdad efectiva")),
-    (3, ("prevencion de riesgos", "prl", "equipos de proteccion individual")),
+    (3, ("prevencion de riesgos", "prl", "equipos de proteccion individual", "epi")),
     (4, ("decreto legislativo 1/2006", "dl 1/2006")),
     (5, ("proteccion civil", "snpc", "ley 17/2015")),
     (6, ("platercam",)),
     (7, ("cte", "db-si", "db si")),
     (8, ("territorio y red", "red de infraestructuras", "red viaria", "hidrografia")),
     (9, ("organizacion del cbcm", "parques de bomberos", "escala ejecutiva")),
-    (10, ("mecanica basica", "bomba centrifuga")),
-    (11, ("comunicaciones", "tetra", "emisora", "cecop")),
-    (12, ("soporte vital", "rcp", "svb")),
-    (14, ("psicologia para intervinientes", "estres postraumatico")),
-    (15, ("hidraulica", "perdida de carga", "caudal", "presion en mangueras")),
-    (16, ("naturaleza del fuego", "calor latente", "espuma", "agente extintor", "extincion")),
-    (17, ("incendios en la edificacion", "flashover", "backdraft", "ventilacion tactica")),
+    (10, ("mecanica basica", "motor diesel", "embrague", "diferencial")),
+    (11, ("comunicaciones", "tetra", "sirdee", "emisora", "cecop")),
+    (12, ("soporte vital", "rcp", "svb", "dea", "desa", "ovace")),
+    (13, ("hemorragia", "torniquete", "quemadura", "triaje", "glasgow")),
+    (14, ("psicologia para intervinientes", "estres postraumatico", "primeros auxilios psicologicos")),
+    (15, ("hidraulica", "perdida de carga", "perdidas de carga", "caudal", "presion en mangueras", "bomba centrifuga", "bernoulli", "torricelli")),
+    (16, ("naturaleza del fuego", "triangulo del fuego", "tetraedro del fuego", "calor latente", "espuma", "espumogeno", "agente extintor", "agentes extintores", "extincion", "fuego")),
+    (17, ("incendios en la edificacion", "flashover", "backdraft", "rollover", "incendio de interior")),
+    (18, ("ventilacion tactica", "ventilacion por presion positiva", "vpp", "control de flujo")),
     (19, ("incendios de vegetacion", "incendio forestal", "incendios forestales")),
-    (21, ("rbq", "mercancias peligrosas", "adr")),
-    (23, ("construccion", "apeos", "apuntalamiento", "puntal")),
-    (25, ("accidentes de trafico", "excarcelacion", "rat")),
-    (27, ("trabajos verticales", "rescate vertical", "nudos")),
-    (28, ("riesgo electrico", "alta tension")),
-    (29, ("suministros de gas", "gas natural", "glp")),
-    (31, ("ascensores", "aperturas forzosas")),
-    (34, ("rescate acuatico",)),
-    (35, ("conduccion segura", "carne de camion", "carne c+e")),
+    (20, ("linea de defensa", "contrafuego", "oaces", "campbell")),
+    (21, ("rbq", "nbq", "mercancias peligrosas", "adr", "bleve", "panel naranja")),
+    (22, ("descontaminacion", "radiacion ionizante", "traje nivel")),
+    (23, ("construccion", "hormigon armado", "cimentacion", "forjado", "viga", "pilar")),
+    (24, ("apeos", "apuntalamiento", "puntal", "colapso estructural", "sopanda")),
+    (25, ("accidentes de trafico", "accidente de trafico", "excarcelacion", "rat", "cizalla", "separador")),
+    (26, ("vehiculo electrico", "cojin neumatico", "tablero espinal", "abatimiento de techo")),
+    (27, ("trabajos verticales", "rescate vertical", "verticales", "nudos", "polipasto", "polea", "cuerda semiestatica", "factor de caida")),
+    (28, ("riesgo electrico", "alta tension", "baja tension", "arco electrico", "cinco reglas de oro")),
+    (29, ("suministros de gas", "gas natural", "glp", "explosimetro", "fuga de gas")),
+    (30, ("abejas", "vespa velutina", "enjambre", "colmena")),
+    (31, ("ascensores", "ascensor", "aperturas forzosas", "apertura forzosa", "cerradura")),
+    (32, ("apeos de arbolado", "apeo de arbolado", "motosierra", "entalla")),
+    (33, ("conductas autoliticas", "conducta autolitica", "suicidio")),
+    (34, ("rescate acuatico", "cuerda de lanzamiento", "riada")),
+    (35, ("conduccion segura", "conduccion en emergencias", "conduccion", "vehiculo prioritario", "carne de camion", "carne c+e")),
 )
 
 
@@ -245,10 +265,10 @@ URL: {candidate.url_origen}
 FECHA PUBLICACIÓN DETECTADA: {candidate.published_at or "Desconocida"}
 
 CATÁLOGO DE CATEGORÍAS PERMITIDAS (elegir exactamente una):
-- "alerta_convocatoria": fechas, plazas, bases, admitidos, plantillas, notas de corte, tribunal, estimaciones de calendario OEP.
-- "pregunta_extraida": pregunta tipo test concreta o explicación resolutiva de pregunta oficial de examen.
-- "tecnica_mnemotecnia": técnica de estudio, planificación operativa o regla mnemotécnica aplicable a la oposición.
-- "reforma_normativa": cambios legislativos, decretos, correcciones oficiales o modificaciones de temario/normativa.
+- "alerta_convocatoria": ESTRICTAMENTE para Comunidad de Madrid (CBCM): fechas, plazas, bases, admitidos, plantillas, notas de corte, tribunal, estimaciones de calendario OEP de Bomberos CAM. NUNCA usar esta categoría para otros cuerpos o municipios.
+- "pregunta_extraida": pregunta tipo test concreta o explicación resolutiva de pregunta oficial de examen o concepto técnico resoluble.
+- "tecnica_mnemotecnia": técnica de estudio, sistema de repaso, psicología de examen, gestión de penalización, estrategia de lectura, planificación operativa o regla mnemotécnica aplicable a la oposición (incluyendo técnicas transferibles desde otras oposiciones).
+- "reforma_normativa": cambios legislativos, decretos, correcciones oficiales o modificaciones de temario/normativa aplicables a CBCM.
 - "idea_ux_plataforma": idea de herramienta o funcionalidad útil para la plataforma de estudio.
 
 TEMAS OFICIALES CBCM (administración autonómica, 35 temas; usar null si aplica a toda la oposición o no corresponde a un tema concreto):
@@ -263,10 +283,12 @@ INSTRUCCIONES CLAVES:
 3. **Filtro estricto de relevancia en `bocm`**:
    - Marca `"relevante": false` para CUALQUIER anuncio de contratación pública, licitación, anuncio previo de contrato, adjudicación, formalización, suministro, servicio u obra aunque mencione "Cuerpo de Bomberos" o "ASEM 112".
    - En `bocm` SOLO son relevantes (`"relevante": true`): convocatorias/bases selectivas, OEP, listas de admitidos/excluidos, tribunales calificadores, calificaciones, apertura de plicas, nombramientos o modificaciones de normativa del temario oficial CBCM.
-4. **Filtro estricto de ámbito CBCM en `youtube_channel`**:
-   - Recuerda que el temario es **Bombero Especialista Conductor de la Comunidad de Madrid (administración autonómica, 35 temas)**.
-   - Marca `"relevante": false` si el vídeo es relleno promocional sin valor real O si está centrado exclusivamente en legislación local/municipal ajena al temario CBCM (p. ej. Ley 7/1985 LBRL, ordenanzas municipales, convocatorias de Ayuntamiento de Madrid u otras comunidades autónomas).
-   - Mantén `"relevante": true` únicamente para contenido específico de Bomberos Comunidad de Madrid o bloques técnico-operativos comunes al temario oficial (hidráulica, fuego, incendios, SVB, construcción, RAT, RBQ, riesgo eléctrico, trabajos verticales, gas, ascensores, conducción segura, mecánica, comunicaciones, psicología o técnicas de estudio aplicables).
+4. **Conocimiento transversal y ámbito CBCM en `youtube_channel`**:
+   - Recuerda que el temario objetivo es **Bombero Especialista Conductor de la Comunidad de Madrid (administración autonómica, 35 temas)** y que `"alerta_convocatoria"` se reserva ESTRICTAMENTE para Comunidad de Madrid (CBCM).
+   - **NO descartes automáticamente** vídeos de otras oposiciones de bomberos o legislación externa (p. ej. Policía, Ayuntamiento de Madrid, Generalitat, Ley 7/1985 LBRL) si contienen **valor transferible**:
+     a) **Técnicas de estudio, sistemas de repaso, psicología de examen, gestión de penalización, estrategias de lectura o mnemotecnias**: marca `"relevante": true`, clasifícalo como `"categoria": "tecnica_mnemotecnia"`, asigna `"prioridad": 2` o `3` (NUNCA `1`), extrae la regla/técnica aplicable en `resumen_md` y `"mnemotecnia"`, e incluye explícitamente el prefijo **`[Ámbito externo · Técnica aplicable]`** en `resumen_md` cuando el vídeo provenga de otra oposición o legislación externa.
+     b) **Conceptos técnicos u operativos comunes** (fuego, hidráulica, construcción, SVB, RAT, RBQ, riesgo eléctrico, trabajos verticales, conducción, gas, ascensores, mecánica, comunicaciones, incendios en edificación/vegetación, psicología para intervinientes): marca `"relevante": true` aunque el vídeo hable de otro cuerpo, mapea el `"tema_sugerido_id"` correspondiente (1..35) y advierte explícitamente en `resumen_md` que **debe contrastarse siempre con el manual oficial CBCM**.
+   - **Descarta (`"relevante": false`) ÚNICAMENTE**: pura publicidad/promoción comercial sin contenido didáctico, o trámites administrativos puros de otro cuerpo (listas, plazos, plazas, bases, fechas o legislación local como Ley 7/1985 sin técnica de estudio ni valor técnico/pedagógico transferible).
    - Para `web_oficial` (Sede CAM / ASEM 112), marca siempre `"relevante": true`.
 5. `resumen_md` debe ser conciso (3 a 6 líneas en Markdown en español), útil y accionable, destacando fechas, plazos, número de plazas u orden oficial si aparecen.
 6. `prioridad`: 1 = Crítica (convocatoria oficial vigente, plazo abierto a fecha `TODAY`, tribunal, plantilla, BOCM CBCM reciente y vigente), 2 = Media (análisis útil de academia, pregunta oficial comentada, técnica de estudio), 3 = Baja (contextual o cualquier plazo/trámite ya vencido antes de `TODAY`).
@@ -356,11 +378,103 @@ def _guess_tema_id_deterministic(text: str) -> Optional[int]:
     return None
 
 
+def _apply_youtube_transferable_rules(
+    candidate: RawRadarCandidate,
+    categoria: RadarItemCategoria,
+    resumen_md: str,
+    tema_id: Optional[int],
+    prioridad: int,
+    payload: dict[str, Any],
+    *,
+    is_fallback: bool = False,
+) -> Optional[tuple[RadarItemCategoria, str, Optional[int], int, dict[str, Any]]]:
+    """Aplica las reglas de conocimiento transversal para vídeos de YouTube.
+
+    Garantiza:
+    - `alerta_convocatoria` queda reservada estrictamente a Comunidad de Madrid (CBCM).
+    - Técnicas de estudio / repaso / psicología / penalización / lectura / mnemotecnia de ámbito
+      externo se clasifican como `tecnica_mnemotecnia` (prioridad 2 o 3) con etiqueta explícita
+      `[Ámbito externo · Técnica aplicable]`.
+    - Conceptos técnico-operativos comunes de otro cuerpo se conservan mapeando `tema_sugerido_id`
+      y advirtiendo que deben contrastarse con el manual oficial CBCM.
+    - En fallback determinista, descarta pura publicidad comercial y trámites administrativos puros
+      de otro cuerpo sin valor técnico ni pedagógico.
+    """
+    if candidate.source.tipo != "youtube_channel":
+        return categoria, resumen_md, tema_id, prioridad, payload
+
+    combined = f"{candidate.titulo}\n{candidate.raw_text[:2500]}"
+    norm_title = f" {_strip_accents(candidate.titulo)} "
+    is_external = bool(candidate.extra_payload.get("ambito_externo")) or is_external_scope_text(
+        candidate.titulo, candidate.raw_text
+    )
+    has_study = has_transferable_study_signals(combined)
+    has_tech = has_common_tech_signals(combined)
+
+    if tema_id is None:
+        tema_id = _guess_tema_id_deterministic(combined)
+
+    is_common_tech_tema = tema_id is not None and (tema_id >= 10 or tema_id in (3, 5, 7))
+
+    # Descartar pura publicidad comercial sin contenido didáctico/técnico en fallback
+    if is_fallback and any(pat in norm_title for pat in PROMO_PATTERNS) and not (has_study or has_tech):
+        logger.info("Descartado vídeo promocional sin contenido didáctico: %s", candidate.titulo)
+        return None
+
+    if is_external:
+        payload["ambito_externo"] = True
+
+        # `alerta_convocatoria` es estrictamente para Comunidad de Madrid (CBCM)
+        if categoria == "alerta_convocatoria":
+            if has_study:
+                categoria = "tecnica_mnemotecnia"
+                prioridad = min(3, max(2, prioridad))
+            elif has_tech or is_common_tech_tema:
+                categoria = "tecnica_mnemotecnia"
+                prioridad = min(3, max(2, prioridad))
+            else:
+                logger.info(
+                    "Descartada alerta de convocatoria ajena a CBCM (ámbito externo sin valor transferible): %s",
+                    candidate.titulo,
+                )
+                return None
+
+        # En fallback, descartar trámites administrativos puros de otro cuerpo sin técnica ni concepto técnico
+        if is_fallback and not has_study and not has_tech and not is_common_tech_tema:
+            logger.info(
+                "Descartado trámite/legislación externa sin valor técnico ni pedagógico: %s",
+                candidate.titulo,
+            )
+            return None
+
+        # Caso A: Técnica de estudio / repaso / psicología / penalización / lectura / mnemotecnia
+        if has_study and (categoria == "tecnica_mnemotecnia" or not (has_tech or is_common_tech_tema)):
+            categoria = "tecnica_mnemotecnia"
+            prioridad = min(3, max(2, prioridad))
+            payload["valor_transferible"] = "tecnica_estudio"
+            if "[ambito externo" not in _strip_accents(resumen_md):
+                resumen_md = f"{EXTERNAL_TECHNIQUE_TAG} {resumen_md}"
+
+        # Caso B: Concepto técnico-operativo común explicado para otro cuerpo
+        if has_tech or is_common_tech_tema:
+            prioridad = min(3, max(2, prioridad))
+            payload["contrastar_manual_cbcm"] = True
+            if "valor_transferible" not in payload:
+                payload["valor_transferible"] = "tecnico_operativo"
+            if "manual oficial cbcm" not in _strip_accents(resumen_md):
+                resumen_md = (
+                    f"{resumen_md}\n\n"
+                    f"> ⚠️ **Ámbito externo:** {CBCM_MANUAL_WARNING}"
+                )
+
+    return categoria, resumen_md, tema_id, prioridad, payload
+
+
 def _extractive_fallback(
     candidate: RawRadarCandidate,
     fallback_reason: str,
     today: Optional[date] = None,
-) -> RadarItemRecord:
+) -> Optional[RadarItemRecord]:
     """Genera un resumen extractivo limpio y clasificación determinista sin Gemini."""
     today_date = today or _get_today_madrid()
     text = candidate.raw_text
@@ -449,13 +563,28 @@ def _extractive_fallback(
     if past_deadline_date is not None:
         payload["plazo_cerrado"] = past_deadline_date.isoformat()
 
+    categoria: RadarItemCategoria = candidate.default_categoria
+    resumen_md = "\n".join(md_lines)
+    adjusted = _apply_youtube_transferable_rules(
+        candidate=candidate,
+        categoria=categoria,
+        resumen_md=resumen_md,
+        tema_id=tema_id,
+        prioridad=prioridad,
+        payload=payload,
+        is_fallback=True,
+    )
+    if adjusted is None:
+        return None
+    categoria, resumen_md, tema_id, prioridad, payload = adjusted
+
     return RadarItemRecord(
         fuente_id=candidate.source.id,
         external_id=candidate.external_id,
-        categoria=candidate.default_categoria,
+        categoria=categoria,
         titulo=candidate.titulo,
         url_origen=candidate.url_origen,
-        resumen_md="\n".join(md_lines),
+        resumen_md=resumen_md,
         payload_json=payload,
         tema_sugerido_id=tema_id,
         prioridad=prioridad,
@@ -735,6 +864,19 @@ class RadarSummarizer:
             payload["pregunta"] = data["pregunta"]
         if data.get("mnemotecnia"):
             payload["mnemotecnia"] = data["mnemotecnia"]
+
+        adjusted = _apply_youtube_transferable_rules(
+            candidate=candidate,
+            categoria=categoria,
+            resumen_md=resumen_md,
+            tema_id=tema_id,
+            prioridad=prioridad,
+            payload=payload,
+            is_fallback=False,
+        )
+        if adjusted is None:
+            return None
+        categoria, resumen_md, tema_id, prioridad, payload = adjusted
 
         return RadarItemRecord(
             fuente_id=candidate.source.id,
