@@ -1,0 +1,72 @@
+name: Radar Diario BCM-OS (Oficial + Academias)
+
+on:
+  schedule:
+    # 07:30 hora Madrid (CET, UTC+1) -> 06:30 UTC
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Fuentes a monitorizar (all, official, youtube)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - official
+          - youtube
+      seed_sources:
+        description: 'Ejecutar seed idempotente del catálogo inicial (--seed-sources)'
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: 'Modo simulación sin escribir en Supabase (--dry-run)'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: radar-bcm-os
+  cancel-in-progress: false
+
+jobs:
+  radar:
+    name: Ejecutar Radar de Convocatorias y Academias
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'pipelines/requirements.txt'
+
+      - name: Instalar dependencias del pipeline
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r pipelines/requirements.txt
+
+      - name: Ejecutar Radar BCM-OS
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          RADAR_ONLY: ${{ inputs.only || 'all' }}
+          RADAR_SEED: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.seed_sources) || 'true' }}
+          RADAR_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.dry_run) || 'false' }}
+        run: |
+          ARGS="--only ${RADAR_ONLY}"
+          if [ "${RADAR_SEED}" = "true" ]; then
+            ARGS="${ARGS} --seed-sources"
+          fi
+          if [ "${RADAR_DRY_RUN}" = "true" ]; then
+            ARGS="${ARGS} --dry-run"
+          fi
+          echo "Ejecutando: python3 pipelines/radar/run.py ${ARGS}"
+          python3 pipelines/radar/run.py ${ARGS}
