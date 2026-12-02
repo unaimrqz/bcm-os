@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef } from 'react';
 import { CornerDownRight, Search, X } from 'lucide-react';
 import type { Tema, TemaBloque } from '../../lib/database.types';
 import {
+  getMasteryToneClasses,
+  type TemaMasteryMetrics,
+} from '../../lib/learningEngine';
+import {
   BLOQUE_META,
   BLOQUE_ORDER,
   formatTemaNumber,
@@ -13,6 +17,7 @@ interface TemaSidebarProps {
   temas: Tema[];
   epigrafeIndex: EpigrafeIndexItem[];
   epigrafesCountByTema: Record<number, number>;
+  temaMasteryById?: Record<number, TemaMasteryMetrics>;
   selectedTemaId: number | null;
   searchQuery: string;
   onSearchChange: (query: string) => void;
@@ -28,6 +33,7 @@ export function TemaSidebar({
   temas,
   epigrafeIndex,
   epigrafesCountByTema,
+  temaMasteryById,
   selectedTemaId,
   searchQuery,
   onSearchChange,
@@ -217,6 +223,9 @@ export function TemaSidebar({
                     {items.map(({ tema, matchedEpigrafes }) => {
                       const isSelected = tema.id === selectedTemaId;
                       const epCount = epigrafesCountByTema[tema.id] ?? 0;
+                      const temaMastery = temaMasteryById?.[tema.id] ?? null;
+                      const masteryPct = temaMastery?.masteryPct ?? null;
+                      const masteryTone = getMasteryToneClasses(masteryPct);
                       const visibleMatches = matchedEpigrafes.slice(
                         0,
                         MAX_VISIBLE_MATCHED_EPIGRAFES
@@ -254,14 +263,23 @@ export function TemaSidebar({
                               {tema.titulo}
                             </span>
 
-                            {epCount > 0 && (
-                              <span
-                                title={`${epCount} epígrafes cargados`}
-                                className="mt-0.5 shrink-0 font-mono text-[11px] text-ink-muted tabular-nums"
-                              >
-                                {epCount}
-                              </span>
-                            )}
+                            <span className="mt-0.5 flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                              {masteryPct !== null ? (
+                                <span
+                                  title={`Dominio estimado: ${masteryPct}%`}
+                                  className={`rounded px-1 py-0.5 text-[10px] font-semibold leading-none ${masteryTone.badge}`}
+                                >
+                                  {masteryPct}%
+                                </span>
+                              ) : epCount > 0 ? (
+                                <span
+                                  title={`${epCount} epígrafes cargados`}
+                                  className="text-ink-muted"
+                                >
+                                  {epCount}
+                                </span>
+                              ) : null}
+                            </span>
                           </button>
 
                           {visibleMatches.length > 0 && (

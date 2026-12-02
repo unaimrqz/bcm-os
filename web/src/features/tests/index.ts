@@ -1,1 +1,5 @@
-export { TestsView, type EpigrafeTestTrigger } from './TestsView';
+export {
+  TestsView,
+  type EpigrafeTestTrigger,
+  type MasteryAttackTrigger,
+} from './TestsView';

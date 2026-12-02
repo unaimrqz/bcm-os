@@ -24,7 +24,7 @@ export type QuestionLimit = 10 | 20 | 30 | 50 | 'all';
 
 export type OrigenFilter = 'todos' | PreguntaOrigen;
 
-export type TestsHubTab = 'configurar' | 'historial' | 'importar';
+export type TestsHubTab = 'configurar' | 'dominio' | 'historial' | 'importar';
 
 export interface EpigrafeFilterTarget {
   epigrafeId: string;

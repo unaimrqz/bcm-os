@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   CheckCircle2,
@@ -8,6 +9,7 @@ import {
   Clock,
   ExternalLink,
   Flag,
+  Gauge,
   Layers,
   Loader2,
   Quote,
@@ -21,6 +23,11 @@ import {
   enqueueQuestionsToFsrs,
   type EnqueueQuestionsResult,
 } from '../../lib/fsrs';
+import {
+  computeMetacognitiveCalibration,
+  formatAvgSeconds,
+  invalidateLearningAnalytics,
+} from '../../lib/learningEngine';
 import {
   computeSessionBreakdowns,
   formatDecimalEs,
@@ -83,6 +90,20 @@ export function TestResultsView({
   const breakdowns = useMemo(
     () => computeSessionBreakdowns(session.items, temasById),
     [session.items, temasById]
+  );
+
+  const calibration = useMemo(
+    () =>
+      computeMetacognitiveCalibration(
+        session.items.map((item) => ({
+          preguntaId: item.pregunta.id,
+          respuestaDada: item.respuestaDada,
+          esCorrecta: item.esCorrecta,
+          marcadaDudosa: item.marcadaDudosa,
+          tiempoMs: item.tiempoMs,
+        }))
+      ),
+    [session.items]
   );
 
   const [breakdownTab, setBreakdownTab] = useState<'tema' | 'epigrafe'>('tema');
@@ -156,6 +177,7 @@ export function TestResultsView({
     try {
       const result = await enqueueQuestionsToFsrs(fsrsCandidates);
       setFsrsStatus({ kind: 'done', result });
+      invalidateLearningAnalytics();
       onFsrsEnqueued?.();
     } catch (err) {
       setFsrsStatus({
@@ -411,6 +433,116 @@ export function TestResultsView({
         )}
       </div>
 
+      {/* Calibración Metacognitiva (fluidez + efecto hipercorrección) */}
+      {session.items.length > 0 && (
+        <section
+          aria-label="Calibración Metacognitiva"
+          className="rounded-lg border border-edge bg-surface divide-y divide-edge"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Gauge
+                className="h-4 w-4 text-accent dark:text-red-400"
+                strokeWidth={1.75}
+              />
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                Calibración Metacognitiva
+              </h2>
+            </div>
+            <span className="font-mono text-xs text-ink-muted tabular-nums">
+              Media: {formatAvgSeconds(calibration.avgTimeMs)} / preg.
+            </span>
+          </div>
+
+          <dl className="grid grid-cols-2 divide-y divide-edge sm:grid-cols-4 sm:divide-y-0 sm:divide-x">
+            <div className="p-3.5">
+              <dt className="text-[11px] font-medium text-ink-muted">
+                Aciertos rápidos
+              </dt>
+              <dd className="mt-0.5 flex items-baseline gap-1.5">
+                <span className="font-mono text-lg font-semibold text-[#15803D] tabular-nums dark:text-[#86EFAC]">
+                  {calibration.fastConfidentCorrect}
+                </span>
+                <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                  {calibration.fastHitSharePct !== null
+                    ? `${calibration.fastHitSharePct}%`
+                    : '≤25s'}
+                </span>
+              </dd>
+            </div>
+
+            <div className="border-l border-edge p-3.5 sm:border-l-0">
+              <dt className="text-[11px] font-medium text-ink-muted">
+                Aciertos lentos / dudosos
+              </dt>
+              <dd className="mt-0.5 flex items-baseline gap-1.5">
+                <span className="font-mono text-lg font-semibold text-[#92400E] tabular-nums dark:text-[#FCD34D]">
+                  {calibration.slowOrDoubtfulCorrect}
+                </span>
+                <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                  &gt;25s / duda
+                </span>
+              </dd>
+            </div>
+
+            <div className="p-3.5">
+              <dt className="text-[11px] font-medium text-ink-muted">
+                Fallos alta confianza
+              </dt>
+              <dd className="mt-0.5 flex items-baseline gap-1.5">
+                <span
+                  className={`font-mono text-lg font-semibold tabular-nums ${
+                    calibration.highConfidenceErrors > 0
+                      ? 'text-[#B91C1C] dark:text-[#FCA5A5]'
+                      : 'text-ink-muted'
+                  }`}
+                >
+                  {calibration.highConfidenceErrors}
+                </span>
+                <span className="font-mono text-[11px] text-ink-muted">
+                  hipercorr.
+                </span>
+              </dd>
+            </div>
+
+            <div className="border-l border-edge p-3.5 sm:border-l-0">
+              <dt className="text-[11px] font-medium text-ink-muted">
+                Fallos dudosos
+              </dt>
+              <dd className="mt-0.5 flex items-baseline gap-1.5">
+                <span className="font-mono text-lg font-semibold text-ink-secondary tabular-nums">
+                  {calibration.doubtfulErrors}
+                </span>
+                {calibration.avgErrorTimeMs !== null && (
+                  <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                    {formatAvgSeconds(calibration.avgErrorTimeMs)}
+                  </span>
+                )}
+              </dd>
+            </div>
+          </dl>
+
+          {calibration.highConfidenceErrors > 0 && (
+            <div className="flex items-start gap-2 bg-[#FEF2F2]/70 px-4 py-2.5 text-xs text-[#B91C1C] dark:bg-[#261315]/70 dark:text-[#FCA5A5]">
+              <AlertTriangle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                strokeWidth={1.75}
+              />
+              <span>
+                <strong className="font-mono tabular-nums">
+                  {calibration.highConfidenceErrors}
+                </strong>{' '}
+                {calibration.highConfidenceErrors === 1
+                  ? 'fallo cometido sin marcar duda (exceso de confianza)'
+                  : 'fallos cometidos sin marcar duda (exceso de confianza)'}
+                : prioridad máxima por efecto hipercorrección en tu próxima
+                Sesión Óptima y cola FSRS.
+              </span>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Desglose por Tema / Epígrafe */}
       {session.items.length > 0 && (
         <section className="rounded-lg border border-edge bg-surface">
@@ -570,10 +702,18 @@ function ReviewedQuestionCard({
               Acierto ({respuestaDada})
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded bg-[#FEF2F2] px-2 py-0.5 font-medium text-[#B91C1C] dark:bg-[#261315] dark:text-[#FCA5A5]">
-              <XCircle className="h-3 w-3" strokeWidth={1.75} />
-              Fallo ({respuestaDada} → {pregunta.correcta})
-            </span>
+            <>
+              <span className="inline-flex items-center gap-1 rounded bg-[#FEF2F2] px-2 py-0.5 font-medium text-[#B91C1C] dark:bg-[#261315] dark:text-[#FCA5A5]">
+                <XCircle className="h-3 w-3" strokeWidth={1.75} />
+                Fallo ({respuestaDada} → {pregunta.correcta})
+              </span>
+              {!marcadaDudosa && (
+                <span className="inline-flex items-center gap-1 rounded border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 font-medium text-[#B91C1C] dark:border-[#4A2125] dark:bg-[#261315] dark:text-[#FCA5A5]">
+                  <AlertTriangle className="h-3 w-3" strokeWidth={1.75} />
+                  Alta confianza
+                </span>
+              )}
+            </>
           )}
 
           {marcadaDudosa && (

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   CheckCircle2,
   Database,
   Layers,
@@ -16,9 +17,19 @@ import {
   readStoredRetention,
   writeStoredRetention,
 } from '../../lib/fsrs';
+import {
+  fetchLearningAnalyticsSnapshot,
+  invalidateLearningAnalytics,
+  subscribeLearningAnalyticsInvalidation,
+  type LearningAnalyticsSnapshot,
+} from '../../lib/learningEngine';
 import { fetchFsrsWorkspaceData, type FsrsWorkspaceData } from './api';
 import { DeckBrowser } from './DeckBrowser';
 import { FlashcardCreator } from './FlashcardCreator';
+import {
+  FsrsMasteryMap,
+  type FsrsAttackTestTarget,
+} from './FsrsMasteryMap';
 import { RetentionOverview } from './RetentionOverview';
 import { ReviewSession } from './ReviewSession';
 import {
@@ -37,6 +48,7 @@ interface FsrsViewProps {
   refreshNonce?: number;
   onDueCountChange?: (dueCount: number) => void;
   onOpenInTemario?: (temaId: number, epigrafeId: string) => void;
+  onAttackInTests?: (target: FsrsAttackTestTarget) => void;
 }
 
 type ScreenState =
@@ -53,12 +65,18 @@ export function FsrsView({
   refreshNonce = 0,
   onDueCountChange,
   onOpenInTemario,
+  onAttackInTests,
 }: FsrsViewProps) {
   const [workspaceState, setWorkspaceState] = useState<
     | { status: 'loading' }
     | { status: 'error'; message: string }
     | { status: 'ready'; data: FsrsWorkspaceData }
   >({ status: 'loading' });
+
+  const [analyticsSnapshot, setAnalyticsSnapshot] =
+    useState<LearningAnalyticsSnapshot | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
 
   const [hubTab, setHubTab] = useState<FsrsHubTab>('cola');
   const [scope, setScope] = useState<FsrsFilterScope>({ kind: 'all' });
@@ -70,6 +88,23 @@ export function FsrsView({
 
   const sessionSeqRef = useRef(0);
   const lastHandledNonceRef = useRef(refreshNonce);
+
+  const loadAnalytics = useCallback(async (force = false) => {
+    setAnalyticsLoading(true);
+    setAnalyticsError(null);
+    try {
+      const snap = await fetchLearningAnalyticsSnapshot({ force });
+      setAnalyticsSnapshot(snap);
+    } catch (err) {
+      setAnalyticsError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo calcular el Mapa de Dominio.'
+      );
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, []);
 
   const loadWorkspace = useCallback(async (silent = false) => {
     if (silent) {
@@ -101,14 +136,22 @@ export function FsrsView({
 
   useEffect(() => {
     void loadWorkspace(false);
-  }, [loadWorkspace]);
+    void loadAnalytics(false);
+  }, [loadWorkspace, loadAnalytics]);
+
+  useEffect(() => {
+    return subscribeLearningAnalyticsInvalidation(() => {
+      void loadAnalytics(true);
+    });
+  }, [loadAnalytics]);
 
   // Refrescar cuando Tests añade nuevas preguntas a FSRS o se solicita recarga
   useEffect(() => {
     if (refreshNonce === lastHandledNonceRef.current) return;
     lastHandledNonceRef.current = refreshNonce;
     void loadWorkspace(true);
-  }, [refreshNonce, loadWorkspace]);
+    void loadAnalytics(true);
+  }, [refreshNonce, loadWorkspace, loadAnalytics]);
 
   // Refrescar silenciosamente al activar la pestaña si estamos en hub
   useEffect(() => {
@@ -229,6 +272,7 @@ export function FsrsView({
         },
       };
     });
+    invalidateLearningAnalytics();
   }, []);
 
   const handleCardDeleted = useCallback((cardId: string) => {
@@ -242,7 +286,17 @@ export function FsrsView({
         },
       };
     });
+    invalidateLearningAnalytics();
   }, []);
+
+  const pendingFsrsByTema = useMemo(() => {
+    const map: Record<number, number> = {};
+    if (!stats) return map;
+    for (const row of stats.byTema) {
+      map[row.tema.id] = row.pending;
+    }
+    return map;
+  }, [stats]);
 
   if (screen.kind === 'reviewing') {
     return (
@@ -264,7 +318,11 @@ export function FsrsView({
   const scopeLabel = getScopeLabel(scope, temasById);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5 px-4 py-6 sm:px-6 sm:py-8">
+    <div
+      className={`mx-auto space-y-5 px-4 py-6 sm:px-6 sm:py-8 ${
+        hubTab === 'dominio' ? 'max-w-5xl' : 'max-w-3xl'
+      }`}
+    >
       {/* Cabecera */}
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -279,9 +337,12 @@ export function FsrsView({
 
         <button
           type="button"
-          onClick={() => void loadWorkspace(true)}
+          onClick={() => {
+            void loadWorkspace(true);
+            void loadAnalytics(true);
+          }}
           disabled={refreshing}
-          aria-label="Actualizar cola FSRS"
+          aria-label="Actualizar cola FSRS y dominio"
           className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-edge bg-surface px-3 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink disabled:opacity-50"
         >
           <RefreshCw
@@ -340,10 +401,10 @@ export function FsrsView({
             onStartReviewWithScope={handleStartReview}
           />
 
-          {/* Sub-navegación interna: Cola diaria / Crear + JSON / Explorar mazo */}
+          {/* Sub-navegación interna: Cola diaria / Dominio / Crear + JSON / Mazo */}
           <nav
             aria-label="Secciones de FSRS"
-            className="grid grid-cols-3 gap-1.5 rounded-lg border border-edge bg-subtle p-1"
+            className="grid grid-cols-2 gap-1.5 rounded-lg border border-edge bg-subtle p-1 sm:grid-cols-4"
           >
             <button
               type="button"
@@ -366,6 +427,26 @@ export function FsrsView({
 
             <button
               type="button"
+              onClick={() => setHubTab('dominio')}
+              aria-current={hubTab === 'dominio' ? 'page' : undefined}
+              className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors sm:text-sm ${
+                hubTab === 'dominio'
+                  ? 'bg-surface text-ink'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              <BarChart3 className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+              <span>Dominio</span>
+              {analyticsSnapshot?.globalMasteryPct !== null &&
+                analyticsSnapshot?.globalMasteryPct !== undefined && (
+                  <span className="hidden rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums sm:inline">
+                    {analyticsSnapshot.globalMasteryPct}%
+                  </span>
+                )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setHubTab('crear')}
               aria-current={hubTab === 'crear' ? 'page' : undefined}
               className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors sm:text-sm ${
@@ -375,7 +456,7 @@ export function FsrsView({
               }`}
             >
               <Plus className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-              <span>Crear / JSON</span>
+              <span>Crear</span>
             </button>
 
             <button
@@ -544,16 +625,35 @@ export function FsrsView({
             </section>
           )}
 
-          {/* Vista 2: Creación manual + importación JSON */}
+          {/* Vista 2: Mapa de Dominio de los 35 temas */}
+          {hubTab === 'dominio' && (
+            <FsrsMasteryMap
+              snapshot={analyticsSnapshot}
+              loading={analyticsLoading}
+              error={analyticsError}
+              pendingFsrsByTema={pendingFsrsByTema}
+              onRefresh={() => void loadAnalytics(true)}
+              onReviewTemaFsrs={(temaId) =>
+                handleStartReview({ kind: 'tema', temaId })
+              }
+              onAttackInTests={onAttackInTests}
+              onOpenInTemario={onOpenInTemario}
+            />
+          )}
+
+          {/* Vista 3: Creación manual + importación JSON */}
           {hubTab === 'crear' && (
             <FlashcardCreator
               temas={workspaceState.data.temas}
               existingCards={workspaceState.data.cards}
-              onCardsAdded={() => loadWorkspace(true)}
+              onCardsAdded={async () => {
+                invalidateLearningAnalytics();
+                await loadWorkspace(true);
+              }}
             />
           )}
 
-          {/* Vista 3: Explorador completo del mazo */}
+          {/* Vista 4: Explorador completo del mazo */}
           {hubTab === 'mazo' && (
             <DeckBrowser
               cards={workspaceState.data.cards}

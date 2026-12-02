@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   ClipboardCheck,
   FileJson,
   History,
@@ -14,8 +15,15 @@ import type {
   Tema,
 } from '../../lib/database.types';
 import {
+  fetchLearningAnalyticsSnapshot,
+  invalidateLearningAnalytics,
+  subscribeLearningAnalyticsInvalidation,
+  type LearningAnalyticsSnapshot,
+} from '../../lib/learningEngine';
+import {
   fetchEpigrafesMetaByIds,
   fetchHistorySessionDetail,
+  fetchQuestionsByIds,
   fetchRecentSessions,
   fetchTestCatalog,
   loadQuestionsForSession,
@@ -23,7 +31,12 @@ import {
 } from './api';
 import { EpigrafeDrawer } from './EpigrafeDrawer';
 import { JsonImporterView } from './JsonImporterView';
-import { calculateCamScore } from './scoring';
+import {
+  MasteryMapPanel,
+  type MasteryAttackTarget,
+} from './MasteryMapPanel';
+import { OptimalSessionBanner } from './OptimalSessionBanner';
+import { calculateCamScore, shuffleArray } from './scoring';
 import { TestConfigurator } from './TestConfigurator';
 import { TestHistoryView } from './TestHistoryView';
 import { TestResultsView, type ReviewFilter } from './TestResultsView';
@@ -46,9 +59,14 @@ export interface EpigrafeTestTrigger extends EpigrafeFilterTarget {
   nonce: number;
 }
 
+export interface MasteryAttackTrigger extends MasteryAttackTarget {
+  nonce: number;
+}
+
 interface TestsViewProps {
   isActive?: boolean;
   epigrafeTrigger?: EpigrafeTestTrigger | null;
+  attackTrigger?: MasteryAttackTrigger | null;
   onOpenInTemario?: (temaId: number, epigrafeId: string) => void;
   onFsrsEnqueued?: () => void;
 }
@@ -85,6 +103,7 @@ const DEFAULT_CONFIG: TestConfig = {
 export function TestsView({
   isActive = true,
   epigrafeTrigger = null,
+  attackTrigger = null,
   onOpenInTemario,
   onFsrsEnqueued,
 }: TestsViewProps) {
@@ -93,6 +112,11 @@ export function TestsView({
     | { status: 'error'; message: string }
     | { status: 'ready'; data: TestCatalogData }
   >({ status: 'loading' });
+
+  const [analyticsSnapshot, setAnalyticsSnapshot] =
+    useState<LearningAnalyticsSnapshot | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null);
 
   const [hubTab, setHubTab] = useState<TestsHubTab>('configurar');
   const [config, setConfig] = useState<TestConfig>(DEFAULT_CONFIG);
@@ -115,6 +139,24 @@ export function TestsView({
 
   const runSeqRef = useRef(0);
   const handledTriggerNonceRef = useRef<number | null>(null);
+  const handledAttackNonceRef = useRef<number | null>(null);
+
+  const loadAnalytics = useCallback(async (force = false) => {
+    setAnalyticsLoading(true);
+    setAnalyticsError(null);
+    try {
+      const snap = await fetchLearningAnalyticsSnapshot({ force });
+      setAnalyticsSnapshot(snap);
+    } catch (err) {
+      setAnalyticsError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo calcular la analítica de dominio.'
+      );
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, []);
 
   const loadCatalog = useCallback(async () => {
     setCatalogState((prev) =>
@@ -172,7 +214,14 @@ export function TestsView({
   useEffect(() => {
     void loadCatalog();
     void loadHistory();
-  }, [loadCatalog, loadHistory]);
+    void loadAnalytics(false);
+  }, [loadCatalog, loadHistory, loadAnalytics]);
+
+  useEffect(() => {
+    return subscribeLearningAnalyticsInvalidation(() => {
+      void loadAnalytics(true);
+    });
+  }, [loadAnalytics]);
 
   // Recepción del botón "Test del epígrafe" desde el módulo Temario
   useEffect(() => {
@@ -252,6 +301,116 @@ export function TestsView({
     }
   };
 
+  const handleStartOptimalSession = useCallback(async () => {
+    if (!analyticsSnapshot || analyticsSnapshot.optimalSession.questionIds.length === 0) {
+      return;
+    }
+
+    setStarting(true);
+    setStartError(null);
+
+    try {
+      // fetchQuestionsByIds conserva el orden entrelazado exacto de optimalSession.questionIds
+      const { questions, epigrafesMap } = await fetchQuestionsByIds(
+        analyticsSnapshot.optimalSession.questionIds
+      );
+
+      if (questions.length === 0) {
+        setStartError(
+          'No se pudieron cargar las preguntas de la Sesión Óptima.'
+        );
+        return;
+      }
+
+      const runId = ++runSeqRef.current;
+      setScreen({
+        kind: 'running',
+        runId,
+        questions,
+        epigrafesMap,
+        correctionMode: 'estudio',
+        selectionMode: 'bloque',
+        dbModo: 'mixto',
+        startedAtIso: new Date().toISOString(),
+      });
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } catch (err) {
+      setStartError(
+        err instanceof Error
+          ? err.message
+          : 'Error al iniciar la Sesión Óptima del Día.'
+      );
+    } finally {
+      setStarting(false);
+    }
+  }, [analyticsSnapshot]);
+
+  const handleAttackTarget = useCallback(
+    async (target: MasteryAttackTarget) => {
+      if (catalogState.status !== 'ready') return;
+      setStarting(true);
+      setStartError(null);
+
+      try {
+        const candidateIds = catalogState.data.activeQuestions
+          .filter((q) =>
+            target.epigrafeId
+              ? q.epigrafe_id === target.epigrafeId
+              : q.tema_id === target.temaId
+          )
+          .map((q) => q.id);
+
+        if (candidateIds.length === 0) {
+          setStartError(
+            'No hay preguntas activas disponibles para el objetivo seleccionado.'
+          );
+          return;
+        }
+
+        const selectedIds = shuffleArray(candidateIds).slice(0, 20);
+        const { questions, epigrafesMap } =
+          await fetchQuestionsByIds(selectedIds);
+
+        if (questions.length === 0) {
+          setStartError(
+            'No se pudieron cargar las preguntas del objetivo seleccionado.'
+          );
+          return;
+        }
+
+        const runId = ++runSeqRef.current;
+        setScreen({
+          kind: 'running',
+          runId,
+          questions,
+          epigrafesMap,
+          correctionMode: 'estudio',
+          selectionMode: target.epigrafeId ? 'epigrafe' : 'tema',
+          dbModo: 'tema',
+          startedAtIso: new Date().toISOString(),
+        });
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } catch (err) {
+        setStartError(
+          err instanceof Error
+            ? err.message
+            : 'Error al iniciar el test dirigido.'
+        );
+      } finally {
+        setStarting(false);
+      }
+    },
+    [catalogState]
+  );
+
+  // Recepción de ataque en 1 clic desde el Mapa de Dominio en FSRS
+  useEffect(() => {
+    if (!attackTrigger || catalogState.status !== 'ready') return;
+    if (handledAttackNonceRef.current === attackTrigger.nonce) return;
+    handledAttackNonceRef.current = attackTrigger.nonce;
+    void handleAttackTarget(attackTrigger);
+  }, [attackTrigger, catalogState.status, handleAttackTarget]);
+
   const persistSessionData = useCallback(
     async (sessionData: CompletedSessionData) => {
       const counts = { aciertos: 0, fallos: 0, blancos: 0 };
@@ -297,7 +456,8 @@ export function TestsView({
           };
         });
 
-        // Actualizar historial y catálogo (fallos nuevos) en segundo plano
+        // Invalidar motor analítico y refrescar historial + catálogo
+        invalidateLearningAnalytics();
         void loadHistory();
         void loadCatalog();
       } catch (err) {
@@ -500,7 +660,11 @@ export function TestsView({
       )}
 
       {screen.kind === 'hub' && (
-        <div className="mx-auto max-w-3xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+        <div
+          className={`mx-auto space-y-6 px-4 py-6 sm:px-6 sm:py-8 ${
+            hubTab === 'dominio' ? 'max-w-5xl' : 'max-w-3xl'
+          }`}
+        >
           <header className="space-y-4 border-b border-edge pb-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -519,8 +683,9 @@ export function TestsView({
                 onClick={() => {
                   void loadCatalog();
                   void loadHistory();
+                  void loadAnalytics(true);
                 }}
-                aria-label="Actualizar banco e historial"
+                aria-label="Actualizar banco, dominio e historial"
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-edge bg-surface px-3 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink"
               >
                 <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -528,10 +693,10 @@ export function TestsView({
               </button>
             </div>
 
-            {/* Sub-navegación interna: Configurar / Historial / Importar JSON */}
+            {/* Sub-navegación interna: Nuevo test / Dominio / Historial / Importar JSON */}
             <nav
               aria-label="Secciones de Tests"
-              className="grid grid-cols-3 gap-1.5 rounded-lg border border-edge bg-subtle p-1"
+              className="grid grid-cols-2 gap-1.5 rounded-lg border border-edge bg-subtle p-1 sm:grid-cols-4"
             >
               <button
                 type="button"
@@ -545,6 +710,26 @@ export function TestsView({
               >
                 <ClipboardCheck className="h-4 w-4 shrink-0" strokeWidth={1.75} />
                 <span>Nuevo test</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setHubTab('dominio')}
+                aria-current={hubTab === 'dominio' ? 'page' : undefined}
+                className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors sm:text-sm ${
+                  hubTab === 'dominio'
+                    ? 'bg-surface text-ink'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                <BarChart3 className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                <span>Dominio</span>
+                {analyticsSnapshot?.globalMasteryPct !== null &&
+                  analyticsSnapshot?.globalMasteryPct !== undefined && (
+                    <span className="hidden rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums sm:inline">
+                      {analyticsSnapshot.globalMasteryPct}%
+                    </span>
+                  )}
               </button>
 
               <button
@@ -577,13 +762,21 @@ export function TestsView({
                 }`}
               >
                 <FileJson className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-                <span>Importar JSON</span>
+                <span>Importar</span>
               </button>
             </nav>
           </header>
 
           {hubTab === 'configurar' && (
             <>
+              <OptimalSessionBanner
+                plan={analyticsSnapshot?.optimalSession ?? null}
+                loading={analyticsLoading}
+                starting={starting}
+                onStartOptimal={() => void handleStartOptimalSession()}
+                onOpenMasteryMap={() => setHubTab('dominio')}
+              />
+
               {catalogState.status === 'loading' && (
                 <div className="flex items-center justify-center gap-2.5 rounded-lg border border-edge bg-surface py-16 text-sm text-ink-secondary">
                   <Loader2
@@ -634,6 +827,28 @@ export function TestsView({
             </>
           )}
 
+          {hubTab === 'dominio' && (
+            <>
+              {startError && (
+                <div
+                  role="alert"
+                  className="rounded-md border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-sm text-[#B91C1C] dark:border-[#4A2125] dark:bg-[#261315] dark:text-[#FCA5A5]"
+                >
+                  {startError}
+                </div>
+              )}
+              <MasteryMapPanel
+                snapshot={analyticsSnapshot}
+                loading={analyticsLoading}
+                error={analyticsError}
+                starting={starting}
+                onRefresh={() => void loadAnalytics(true)}
+                onAttackTarget={(target) => void handleAttackTarget(target)}
+                onOpenInTemario={onOpenInTemario}
+              />
+            </>
+          )}
+
           {hubTab === 'historial' && (
             <TestHistoryView
               sessions={historySessions}
@@ -650,6 +865,7 @@ export function TestsView({
           {hubTab === 'importar' && (
             <JsonImporterView
               onImported={() => {
+                invalidateLearningAnalytics();
                 void loadCatalog();
               }}
             />

@@ -6,6 +6,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   HelpCircle,
   List,
   Loader2,
@@ -13,6 +15,11 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import {
+  getMasteryToneClasses,
+  type FailedQuoteHighlight,
+} from '../../lib/learningEngine';
+import { countOcclusionTargetsInMarkdown } from './activeReading';
 import { BLOQUE_META, formatTemaNumber } from './constants';
 import { EpigrafeCard } from './EpigrafeCard';
 import { TemaSidebar } from './TemaSidebar';
@@ -37,12 +44,14 @@ export function TemarioView({
   const {
     catalog,
     detail,
+    learningAnalytics,
     selectedTemaId,
     selectedTema,
     epigrafesCountByTema,
     selectTema,
     refreshCatalog,
     refreshTemaDetail,
+    refreshAnalytics,
     saveEpigrafeNotes,
   } = useTemario();
 
@@ -51,6 +60,9 @@ export function TemarioView({
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileFocusSearch, setMobileFocusSearch] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
+  const [occlusionEnabled, setOcclusionEnabled] = useState(false);
+  const [occlusionAllRevealed, setOcclusionAllRevealed] = useState(false);
+  const [occlusionEpoch, setOcclusionEpoch] = useState(0);
   const [pendingEpigrafeId, setPendingEpigrafeId] = useState<string | null>(
     null
   );
@@ -185,6 +197,39 @@ export function TemarioView({
       Boolean(ep.correccion_oficial?.trim())
     ).length;
   }, [detail]);
+
+  const selectedTemaMastery = useMemo(() => {
+    if (!learningAnalytics || selectedTemaId === null) return null;
+    return learningAnalytics.temasById[selectedTemaId] ?? null;
+  }, [learningAnalytics, selectedTemaId]);
+
+  const temaFailedQuotes = useMemo<FailedQuoteHighlight[]>(() => {
+    if (!learningAnalytics || selectedTemaId === null) return [];
+    return learningAnalytics.failedQuotesByTema[selectedTemaId] ?? [];
+  }, [learningAnalytics, selectedTemaId]);
+
+  const unlinkedTemaFailedQuotes = useMemo<FailedQuoteHighlight[]>(
+    () => temaFailedQuotes.filter((q) => !q.epigrafeId),
+    [temaFailedQuotes]
+  );
+
+  const temaOcclusionCount = useMemo(() => {
+    if (detail.status !== 'ready') return 0;
+    let total = 0;
+    for (const ep of detail.epigrafes) {
+      if (ep.contenido_md) total += countOcclusionTargetsInMarkdown(ep.contenido_md);
+      if (ep.correccion_oficial) {
+        total += countOcclusionTargetsInMarkdown(ep.correccion_oficial);
+      }
+    }
+    return total;
+  }, [detail]);
+
+  // Al cambiar de tema, volver a estado oculto cuando Modo Oclusión está activo
+  useEffect(() => {
+    setOcclusionAllRevealed(false);
+    setOcclusionEpoch((e) => e + 1);
+  }, [selectedTemaId]);
 
   if (catalog.status === 'loading') {
     return (
@@ -329,6 +374,7 @@ export function TemarioView({
               temas={catalog.temas}
               epigrafeIndex={catalog.epigrafeIndex}
               epigrafesCountByTema={epigrafesCountByTema}
+              temaMasteryById={learningAnalytics?.temasById}
               selectedTemaId={selectedTemaId}
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
@@ -347,6 +393,7 @@ export function TemarioView({
           temas={catalog.temas}
           epigrafeIndex={catalog.epigrafeIndex}
           epigrafesCountByTema={epigrafesCountByTema}
+          temaMasteryById={learningAnalytics?.temasById}
           selectedTemaId={selectedTemaId}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
@@ -383,6 +430,7 @@ export function TemarioView({
                     onClick={() => {
                       if (selectedTemaId !== null) {
                         void refreshTemaDetail(selectedTemaId);
+                        void refreshAnalytics(true);
                       }
                     }}
                     disabled={detail.status === 'loading'}
@@ -406,37 +454,142 @@ export function TemarioView({
 
                 {detail.status === 'ready' &&
                   detail.temaId === selectedTema.id && (
-                    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-secondary">
-                      <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                        <BookOpen
-                          className="h-3.5 w-3.5 text-ink-muted"
-                          strokeWidth={1.75}
-                        />
-                        {detail.epigrafes.length === 1
-                          ? '1 epígrafe'
-                          : `${detail.epigrafes.length} epígrafes`}
-                      </span>
-
-                      <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                        <HelpCircle
-                          className="h-3.5 w-3.5 text-ink-muted"
-                          strokeWidth={1.75}
-                        />
-                        {detail.totalActiveQuestions === 1
-                          ? '1 pregunta activa'
-                          : `${detail.totalActiveQuestions} preguntas activas`}
-                      </span>
-
-                      {correctionsCount > 0 && (
-                        <span className="inline-flex items-center gap-1.5 rounded-md bg-[#FFFBEB] px-2 py-0.5 font-medium text-[#92400E] tabular-nums dark:bg-[#231C0E] dark:text-[#FCD34D]">
-                          <AlertTriangle
-                            className="h-3.5 w-3.5"
+                    <div className="mt-3 space-y-3">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-secondary">
+                        <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                          <BookOpen
+                            className="h-3.5 w-3.5 text-ink-muted"
                             strokeWidth={1.75}
                           />
-                          {correctionsCount === 1
-                            ? '1 corrección 2026'
-                            : `${correctionsCount} correcciones 2026`}
+                          {detail.epigrafes.length === 1
+                            ? '1 epígrafe'
+                            : `${detail.epigrafes.length} epígrafes`}
                         </span>
+
+                        <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                          <HelpCircle
+                            className="h-3.5 w-3.5 text-ink-muted"
+                            strokeWidth={1.75}
+                          />
+                          {detail.totalActiveQuestions === 1
+                            ? '1 pregunta activa'
+                            : `${detail.totalActiveQuestions} preguntas activas`}
+                        </span>
+
+                        {(() => {
+                          const temaPct =
+                            selectedTemaMastery?.masteryPct ?? null;
+                          const tone = getMasteryToneClasses(temaPct);
+                          return (
+                            <span
+                              className={`inline-flex items-center rounded-md px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${tone.badge}`}
+                            >
+                              {temaPct !== null
+                                ? `Dominio ${temaPct}%`
+                                : 'Sin evaluar'}
+                            </span>
+                          );
+                        })()}
+
+                        {temaFailedQuotes.length > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 font-mono text-[11px] font-medium text-[#B91C1C] tabular-nums dark:border-[#4A2125] dark:bg-[#261315] dark:text-[#FCA5A5]">
+                            {temaFailedQuotes.length === 1
+                              ? '1 zona fallada en test'
+                              : `${temaFailedQuotes.length} zonas falladas en test`}
+                          </span>
+                        )}
+
+                        {correctionsCount > 0 && (
+                          <span className="inline-flex items-center gap-1.5 rounded-md bg-[#FFFBEB] px-2 py-0.5 font-medium text-[#92400E] tabular-nums dark:bg-[#231C0E] dark:text-[#FCD34D]">
+                            <AlertTriangle
+                              className="h-3.5 w-3.5"
+                              strokeWidth={1.75}
+                            />
+                            {correctionsCount === 1
+                              ? '1 corrección 2026'
+                              : `${correctionsCount} correcciones 2026`}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Barra de Lectura Activa: Modo Oclusión Activa (Recuerdo) */}
+                      {detail.epigrafes.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-edge bg-surface px-3 py-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={occlusionEnabled}
+                              onClick={() => {
+                                setOcclusionEnabled((prev) => {
+                                  const next = !prev;
+                                  if (next) {
+                                    setOcclusionAllRevealed(false);
+                                    setOcclusionEpoch((e) => e + 1);
+                                  }
+                                  return next;
+                                });
+                              }}
+                              className={`inline-flex min-h-9 items-center gap-2 rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                                occlusionEnabled
+                                  ? 'border-accent bg-accent text-white hover:bg-accent-hover'
+                                  : 'border-edge bg-canvas text-ink hover:border-edge-strong hover:bg-subtle'
+                              }`}
+                            >
+                              {occlusionEnabled ? (
+                                <EyeOff
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={1.75}
+                                />
+                              ) : (
+                                <Eye
+                                  className="h-3.5 w-3.5 text-ink-muted"
+                                  strokeWidth={1.75}
+                                />
+                              )}
+                              <span>Modo Oclusión Activa (Recuerdo)</span>
+                            </button>
+
+                            <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                              {occlusionEnabled
+                                ? `${temaOcclusionCount} ${
+                                    temaOcclusionCount === 1
+                                      ? 'dato enmascarado'
+                                      : 'datos enmascarados'
+                                  }`
+                                : 'Enmascara plazos, artículos y modales'}
+                            </span>
+                          </div>
+
+                          {occlusionEnabled && temaOcclusionCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOcclusionAllRevealed((prev) => !prev);
+                                setOcclusionEpoch((e) => e + 1);
+                              }}
+                              className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-edge bg-canvas px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            >
+                              {occlusionAllRevealed ? (
+                                <>
+                                  <EyeOff
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={1.75}
+                                  />
+                                  <span>Ocultar todo</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Eye
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={1.75}
+                                  />
+                                  <span>Revelar todo</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
@@ -551,6 +704,11 @@ export function TemarioView({
                                   const hasErrata = Boolean(
                                     ep.correccion_oficial?.trim()
                                   );
+                                  const epMastery =
+                                    learningAnalytics?.epigrafesById[ep.id] ??
+                                    null;
+                                  const epPct = epMastery?.masteryPct ?? null;
+                                  const epTone = getMasteryToneClasses(epPct);
                                   return (
                                     <li key={ep.id}>
                                       <button
@@ -570,6 +728,13 @@ export function TemarioView({
                                           </span>
                                         </span>
                                         <span className="flex shrink-0 items-center gap-2">
+                                          {epPct !== null && (
+                                            <span
+                                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums ${epTone.badge}`}
+                                            >
+                                              {epPct}%
+                                            </span>
+                                          )}
                                           {hasErrata && (
                                             <AlertTriangle
                                               aria-label="Tiene corrección oficial 2026"
@@ -594,21 +759,43 @@ export function TemarioView({
 
                         {/* Lista editorial de epígrafes */}
                         <div className="divide-y divide-edge">
-                          {detail.epigrafes.map((epigrafe) => (
-                            <EpigrafeCard
-                              key={epigrafe.id}
-                              epigrafe={epigrafe}
-                              questionCount={
-                                detail.questionCountsByEpigrafe[epigrafe.id] ??
-                                0
-                              }
-                              highlighted={
-                                highlightedEpigrafeId === epigrafe.id
-                              }
-                              onSaveNotes={saveEpigrafeNotes}
-                              onStartEpigrafeTest={onStartEpigrafeTest}
-                            />
-                          ))}
+                          {detail.epigrafes.map((epigrafe) => {
+                            const ownFailed =
+                              learningAnalytics?.failedQuotesByEpigrafe[
+                                epigrafe.id
+                              ] ?? [];
+                            const combinedFailed =
+                              unlinkedTemaFailedQuotes.length > 0
+                                ? [...ownFailed, ...unlinkedTemaFailedQuotes]
+                                : ownFailed;
+
+                            return (
+                              <EpigrafeCard
+                                key={epigrafe.id}
+                                epigrafe={epigrafe}
+                                questionCount={
+                                  detail.questionCountsByEpigrafe[
+                                    epigrafe.id
+                                  ] ?? 0
+                                }
+                                mastery={
+                                  learningAnalytics?.epigrafesById[
+                                    epigrafe.id
+                                  ] ?? null
+                                }
+                                failedQuotes={combinedFailed}
+                                epigrafeOwnFailedQuotes={ownFailed}
+                                occlusionEnabled={occlusionEnabled}
+                                occlusionDefaultRevealed={occlusionAllRevealed}
+                                occlusionEpoch={occlusionEpoch}
+                                highlighted={
+                                  highlightedEpigrafeId === epigrafe.id
+                                }
+                                onSaveNotes={saveEpigrafeNotes}
+                                onStartEpigrafeTest={onStartEpigrafeTest}
+                              />
+                            );
+                          })}
                         </div>
                       </div>
                     )}

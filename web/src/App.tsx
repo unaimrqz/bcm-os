@@ -11,7 +11,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { LoginView, useAuth } from './features/auth';
-import { FsrsView } from './features/fsrs';
+import { FsrsView, type FsrsAttackTestTarget } from './features/fsrs';
 import {
   RadarView,
   fetchUnreadOfficialRadarCount,
@@ -21,7 +21,11 @@ import {
   type EpigrafeTestTarget,
   type TemarioNavigationTarget,
 } from './features/temario';
-import { TestsView, type EpigrafeTestTrigger } from './features/tests';
+import {
+  TestsView,
+  type EpigrafeTestTrigger,
+  type MasteryAttackTrigger,
+} from './features/tests';
 import { fetchFsrsDueCount } from './lib/fsrs';
 import { useTheme } from './lib/theme';
 
@@ -53,6 +57,8 @@ export default function App() {
   const [fsrsRefreshNonce, setFsrsRefreshNonce] = useState(0);
   const [epigrafeTrigger, setEpigrafeTrigger] =
     useState<EpigrafeTestTrigger | null>(null);
+  const [attackTrigger, setAttackTrigger] =
+    useState<MasteryAttackTrigger | null>(null);
   const [temarioNavTarget, setTemarioNavTarget] =
     useState<TemarioNavigationTarget | null>(null);
 
@@ -100,6 +106,15 @@ export default function App() {
   const handleStartEpigrafeTest = useCallback((target: EpigrafeTestTarget) => {
     setTestsMounted(true);
     setEpigrafeTrigger({
+      ...target,
+      nonce: ++navNonceRef.current,
+    });
+    setActiveTab('tests');
+  }, []);
+
+  const handleAttackInTests = useCallback((target: FsrsAttackTestTarget) => {
+    setTestsMounted(true);
+    setAttackTrigger({
       ...target,
       nonce: ++navNonceRef.current,
     });
@@ -271,6 +286,7 @@ export default function App() {
             <TestsView
               isActive={activeTab === 'tests'}
               epigrafeTrigger={epigrafeTrigger}
+              attackTrigger={attackTrigger}
               onOpenInTemario={handleOpenInTemario}
               onFsrsEnqueued={handleFsrsEnqueued}
             />
@@ -284,6 +300,7 @@ export default function App() {
               refreshNonce={fsrsRefreshNonce}
               onDueCountChange={setFsrsDueCount}
               onOpenInTemario={handleOpenInTemario}
+              onAttackInTests={handleAttackInTests}
             />
           </div>
         )}

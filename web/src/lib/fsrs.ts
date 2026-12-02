@@ -286,7 +286,8 @@ export interface EnqueueQuestionsResult {
 
 /**
  * Encola de forma idempotente preguntas falladas o dudosas en `fsrs_cards`.
- * Respeta `pregunta_id UNIQUE` con `ignoreDuplicates: true` para no duplicar ni machacar progreso previo.
+ * Comprueba primero los `pregunta_id` ya existentes e inserta únicamente los nuevos,
+ * evitando depender de `ON CONFLICT (pregunta_id)` (que falla ante índices únicos parciales en PostgreSQL).
  */
 export async function enqueueQuestionsToFsrs(
   inputs: readonly EnqueueQuestionInput[]
@@ -308,33 +309,78 @@ export async function enqueueQuestionsToFsrs(
     return { added: 0, alreadyInQueue: 0, total: 0 };
   }
 
+  const allPreguntaIds = Array.from(dedupedMap.keys());
+  const existingPreguntaIds = new Set<string>();
+  const lookupChunkSize = 150;
+
+  for (let i = 0; i < allPreguntaIds.length; i += lookupChunkSize) {
+    const idChunk = allPreguntaIds.slice(i, i + lookupChunkSize);
+    const { data: existingRows, error: lookupError } = await supabase
+      .from('fsrs_cards')
+      .select('pregunta_id')
+      .in('pregunta_id', idChunk);
+
+    if (lookupError) {
+      throw new Error(lookupError.message);
+    }
+
+    for (const row of existingRows ?? []) {
+      if (row.pregunta_id) {
+        existingPreguntaIds.add(row.pregunta_id);
+      }
+    }
+  }
+
   const now = new Date();
   const baseFields = buildInitialFsrsFields(now);
-  const rows: TablesInsert<'fsrs_cards'>[] = Array.from(
-    dedupedMap.entries()
-  ).map(([preguntaId, epigrafeId]) => ({
-    tipo: 'pregunta',
-    pregunta_id: preguntaId,
-    epigrafe_id: epigrafeId,
-    anverso: null,
-    reverso: null,
-    ...baseFields,
-  }));
+  const rowsToInsert: TablesInsert<'fsrs_cards'>[] = [];
+
+  for (const [preguntaId, epigrafeId] of dedupedMap.entries()) {
+    if (existingPreguntaIds.has(preguntaId)) continue;
+    rowsToInsert.push({
+      tipo: 'pregunta',
+      pregunta_id: preguntaId,
+      epigrafe_id: epigrafeId,
+      anverso: null,
+      reverso: null,
+      ...baseFields,
+    });
+  }
+
+  if (rowsToInsert.length === 0) {
+    return {
+      added: 0,
+      alreadyInQueue: total,
+      total,
+    };
+  }
 
   let added = 0;
-  const chunkSize = 100;
+  const insertChunkSize = 100;
 
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const chunk = rows.slice(i, i + chunkSize);
+  for (let i = 0; i < rowsToInsert.length; i += insertChunkSize) {
+    const chunk = rowsToInsert.slice(i, i + insertChunkSize);
     const { data, error } = await supabase
       .from('fsrs_cards')
-      .upsert(chunk, {
-        onConflict: 'pregunta_id',
-        ignoreDuplicates: true,
-      })
+      .insert(chunk)
       .select('id');
 
     if (error) {
+      // Si hubo una inserción concurrente (código 23505), reintentamos fila a fila ignorando duplicados ya presentes
+      if (error.code === '23505') {
+        for (const singleRow of chunk) {
+          const { data: singleData, error: singleErr } = await supabase
+            .from('fsrs_cards')
+            .insert(singleRow)
+            .select('id');
+          if (singleErr) {
+            if (singleErr.code === '23505') continue;
+            throw new Error(singleErr.message);
+          }
+          added += (singleData ?? []).length;
+        }
+        continue;
+      }
       throw new Error(error.message);
     }
 

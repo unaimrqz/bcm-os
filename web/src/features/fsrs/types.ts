@@ -46,7 +46,7 @@ export type FsrsFilterScope =
   | { kind: 'tema'; temaId: number }
   | { kind: 'sin_asignar' };
 
-export type FsrsHubTab = 'cola' | 'crear' | 'mazo';
+export type FsrsHubTab = 'cola' | 'dominio' | 'crear' | 'mazo';
 
 export interface BloqueRetentionRow {
   bloque: TemaBloque;

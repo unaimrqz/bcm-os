@@ -1,9 +1,17 @@
+import { useMemo } from 'react';
 import {
   AlertTriangle,
   ClipboardCheck,
   FileText,
   HelpCircle,
+  Quote,
 } from 'lucide-react';
+import {
+  getMasteryToneClasses,
+  type EpigrafeMasteryMetrics,
+  type FailedQuoteHighlight,
+} from '../../lib/learningEngine';
+import { getUnmatchedEpigrafeFailedQuotes } from './activeReading';
 import { EpigrafeNotesPanel } from './EpigrafeNotesPanel';
 import { MarkdownContent } from './MarkdownContent';
 import type {
@@ -15,6 +23,12 @@ import type {
 interface EpigrafeCardProps {
   epigrafe: EpigrafeReaderRow;
   questionCount: number;
+  mastery?: EpigrafeMasteryMetrics | null;
+  failedQuotes?: readonly FailedQuoteHighlight[];
+  epigrafeOwnFailedQuotes?: readonly FailedQuoteHighlight[];
+  occlusionEnabled?: boolean;
+  occlusionDefaultRevealed?: boolean;
+  occlusionEpoch?: number;
   highlighted?: boolean;
   onSaveNotes: (
     epigrafeId: string,
@@ -27,6 +41,12 @@ interface EpigrafeCardProps {
 export function EpigrafeCard({
   epigrafe,
   questionCount,
+  mastery = null,
+  failedQuotes = [],
+  epigrafeOwnFailedQuotes = [],
+  occlusionEnabled = false,
+  occlusionDefaultRevealed = false,
+  occlusionEpoch = 0,
   highlighted = false,
   onSaveNotes,
   onStartEpigrafeTest,
@@ -38,6 +58,19 @@ export function EpigrafeCard({
   const canLaunchTest = questionCount > 0 && Boolean(onStartEpigrafeTest);
   const questionLabel =
     questionCount === 1 ? '1 pregunta' : `${questionCount} preguntas`;
+
+  const masteryPct = mastery?.masteryPct ?? null;
+  const masteryTone = getMasteryToneClasses(masteryPct);
+
+  const unmatchedFailedQuotes = useMemo(() => {
+    if (epigrafeOwnFailedQuotes.length === 0) return [];
+    const combinedMd = `${epigrafe.contenido_md ?? ''}\n${epigrafe.correccion_oficial ?? ''}`;
+    return getUnmatchedEpigrafeFailedQuotes(combinedMd, epigrafeOwnFailedQuotes);
+  }, [
+    epigrafe.contenido_md,
+    epigrafe.correccion_oficial,
+    epigrafeOwnFailedQuotes,
+  ]);
 
   const handleLaunchTest = () => {
     if (!canLaunchTest || !onStartEpigrafeTest) return;
@@ -77,10 +110,17 @@ export function EpigrafeCard({
             </HeadingTag>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             {epigrafe.pagina_pdf !== null && (
               <span className="font-mono text-xs text-ink-muted tabular-nums">
                 p. {epigrafe.pagina_pdf}
+              </span>
+            )}
+            {masteryPct !== null && (
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${masteryTone.badge}`}
+              >
+                {masteryPct}%
               </span>
             )}
             {canLaunchTest && (
@@ -122,7 +162,7 @@ export function EpigrafeCard({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-muted">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ink-muted">
             {epigrafe.pagina_pdf !== null && (
               <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
                 <FileText className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -134,6 +174,26 @@ export function EpigrafeCard({
               <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.75} />
               {questionLabel}
             </span>
+
+            {/* Micro-indicador de Dominio del epígrafe */}
+            <span
+              title={
+                masteryPct !== null
+                  ? `Dominio estimado del epígrafe (${mastery?.answeredAttempts ?? 0} respuestas)`
+                  : 'Epígrafe aún sin respuestas evaluadas'
+              }
+              className={`inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${masteryTone.badge}`}
+            >
+              {masteryPct !== null ? `Dominio ${masteryPct}%` : 'Sin evaluar'}
+            </span>
+
+            {mastery && mastery.failedDistinctQuestions > 0 && (
+              <span className="inline-flex items-center rounded border border-[#FECACA] bg-[#FEF2F2] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[#B91C1C] tabular-nums dark:border-[#4A2125] dark:bg-[#261315] dark:text-[#FCA5A5]">
+                {mastery.failedDistinctQuestions === 1
+                  ? '1 fallada'
+                  : `${mastery.failedDistinctQuestions} falladas`}
+              </span>
+            )}
           </div>
 
           <button
@@ -190,12 +250,46 @@ export function EpigrafeCard({
           <MarkdownContent
             content={epigrafe.correccion_oficial}
             variant="callout"
+            occlusionEnabled={occlusionEnabled}
+            occlusionDefaultRevealed={occlusionDefaultRevealed}
+            occlusionEpoch={occlusionEpoch}
+            failedQuotes={failedQuotes}
           />
         </aside>
       )}
 
       {hasContent && (
-        <MarkdownContent content={epigrafe.contenido_md} variant="reading" />
+        <MarkdownContent
+          content={epigrafe.contenido_md}
+          variant="reading"
+          occlusionEnabled={occlusionEnabled}
+          occlusionDefaultRevealed={occlusionDefaultRevealed}
+          occlusionEpoch={occlusionEpoch}
+          failedQuotes={failedQuotes}
+        />
+      )}
+
+      {/* Respaldo discreto para citas literales falladas del epígrafe que no coincidieron inline por formato */}
+      {unmatchedFailedQuotes.length > 0 && (
+        <aside
+          aria-label="Citas falladas en test en este epígrafe"
+          className="mt-4 space-y-2 rounded-r-md border border-[#FECACA] border-l-[3px] border-l-[#B91C1C] bg-[#FEF2F2] px-3.5 py-2.5 dark:border-[#4A2125] dark:border-l-[#F87171] dark:bg-[#261315]"
+        >
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#B91C1C] dark:text-[#FCA5A5]">
+            <Quote className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            <span>Fallada en test</span>
+          </div>
+          <ul className="space-y-1.5">
+            {unmatchedFailedQuotes.map((q) => (
+              <li
+                key={q.preguntaId}
+                className="text-xs leading-relaxed text-ink-secondary"
+              >
+                «{q.citaLiteral}»
+              </li>
+            ))}
+          </ul>
+        </aside>
       )}
 
       <EpigrafeNotesPanel

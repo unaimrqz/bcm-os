@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Tema } from '../../lib/database.types';
+import {
+  fetchLearningAnalyticsSnapshot,
+  subscribeLearningAnalyticsInvalidation,
+  type LearningAnalyticsSnapshot,
+} from '../../lib/learningEngine';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type {
   EpigrafeIndexItem,
@@ -89,11 +94,23 @@ export function useTemario() {
     readStoredTemaId
   );
   const [detail, setDetail] = useState<TemaDetailState>({ status: 'idle' });
+  const [learningAnalytics, setLearningAnalytics] =
+    useState<LearningAnalyticsSnapshot | null>(null);
   const detailRequestSeq = useRef(0);
 
   const selectTema = useCallback((temaId: number) => {
     setSelectedTemaIdState(temaId);
     storeTemaId(temaId);
+  }, []);
+
+  const refreshAnalytics = useCallback(async (force = false) => {
+    if (!isSupabaseConfigured) return;
+    try {
+      const snap = await fetchLearningAnalyticsSnapshot({ force });
+      setLearningAnalytics(snap);
+    } catch {
+      // Silencioso para no bloquear la lectura del temario si falla la analítica auxiliar
+    }
   }, []);
 
   const fetchCatalog = useCallback(async () => {
@@ -206,7 +223,14 @@ export function useTemario() {
 
   useEffect(() => {
     void fetchCatalog();
-  }, [fetchCatalog]);
+    void refreshAnalytics(false);
+  }, [fetchCatalog, refreshAnalytics]);
+
+  useEffect(() => {
+    return subscribeLearningAnalyticsInvalidation(() => {
+      void refreshAnalytics(true);
+    });
+  }, [refreshAnalytics]);
 
   useEffect(() => {
     if (catalog.status !== 'ready' || selectedTemaId === null) return;
@@ -276,12 +300,14 @@ export function useTemario() {
   return {
     catalog,
     detail,
+    learningAnalytics,
     selectedTemaId,
     selectedTema,
     epigrafesCountByTema,
     selectTema,
     refreshCatalog: fetchCatalog,
     refreshTemaDetail: fetchTemaDetail,
+    refreshAnalytics,
     saveEpigrafeNotes,
   } as const;
 }
