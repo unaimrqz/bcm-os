@@ -28,7 +28,17 @@ from pipelines.exams_scraper.models import (
     compute_enunciado_hash,
     detect_trampa_literal,
 )
-from pipelines.exams_scraper.parser import cross_reference_exam
+from pipelines.exams_scraper.parser import (
+    _assess_question_quality,
+    _detect_temario_page_range_from_texts,
+    _merge_wrapped_lines,
+    _parse_question_stream,
+    clean_ocr_line,
+    clean_ocr_text,
+    count_useful_page_chars,
+    cross_reference_exam,
+    is_scanned_page_text,
+)
 
 
 class ExamDiscoveryClassificationTests(unittest.TestCase):
@@ -243,6 +253,160 @@ class EpigrafeMapperAndSchemaTests(unittest.TestCase):
                 "hash_dedup",
             },
         )
+
+
+class ExamOcrFallbackTests(unittest.TestCase):
+    def test_detects_scanned_page_ignoring_jri_watermarks_and_empty_bullets(self) -> None:
+        self.assertTrue(is_scanned_page_text(""))
+        watermark_only = (
+            "JRI JRI JRI JRI JRI JRI JRI JRI JRI JRI JRI JRI\n"
+            "RIJRIJRIJRIJRIJRIJRIJRIJRIJRIJRIJRI\n"
+            "P á g i n a 1 | 20\n"
+            "a)\nb)\nc)\nd)\n"
+            "EXAMEN 1\n"
+        )
+        self.assertEqual(count_useful_page_chars(watermark_only), 0)
+        self.assertTrue(is_scanned_page_text(watermark_only))
+
+        native_question_page = (
+            "P á g i n a 2 | 20\n"
+            "37. Según la Constitución española de 1978, ¿cuál de los siguientes derechos no está "
+            "incluido entre los derechos fundamentales y libertades públicas de la Sección Primera?\n"
+            "a) Derecho a la libertad de cátedra.\n"
+            "b) Libertad de enseñanza.\n"
+            "c) Derecho de fundación para fines de interés general.\n"
+            "d) Derecho a la tutela judicial efectiva.\n"
+        )
+        self.assertGreaterEqual(count_useful_page_chars(native_question_page), 120)
+        self.assertFalse(is_scanned_page_text(native_question_page))
+
+    def test_conservative_post_ocr_cleanup_normalizes_bullets_numbers_and_hyphens(self) -> None:
+        self.assertEqual(clean_ocr_line("Cc) Riesgo de incendio."), "c) Riesgo de incendio.")
+        self.assertEqual(clean_ocr_line("Cc. El melojar"), "c) El melojar")
+        self.assertEqual(clean_ocr_line("b, Químicos."), "b) Químicos.")
+        self.assertEqual(clean_ocr_line("Ñ a. Máxima intensidad."), "a) Máxima intensidad.")
+        self.assertEqual(clean_ocr_line(". c. La combustión de los radicales"), "c) La combustión de los radicales")
+        self.assertEqual(clean_ocr_line("53, Según el Decreto 1/2006:"), "53. Según el Decreto 1/2006:")
+        self.assertEqual(clean_ocr_line("114. — Teniendo en cuenta el tamaño:"), "114. Teniendo en cuenta el tamaño:")
+        self.assertEqual(clean_ocr_line("a los efectos de este decreto |"), "a los efectos de este decreto")
+        self.assertEqual(clean_ocr_line("Derecho a la libertad de cátedra. :"), "Derecho a la libertad de cátedra.")
+
+        # Unión conservadora de guiones de salto de línea
+        self.assertEqual(
+            _merge_wrapped_lines(["La regula-", "ción vigente en la comuni-", "dad."]),
+            "La regulación vigente en la comunidad.",
+        )
+
+        # Limpieza completa de página OCR filtrando JRI, cabeceras y ruido gráfico
+        raw_page = (
+            "JRI JRI JRI JRI JRI JRI\n"
+            "EXAMEN 1\n"
+            "o = SS ———— E ———\n"
+            "4d al : 4 ñ al Pd al 5 a tel É z el » al\n"
+            "53, Según el Decreto 1/2006:\n"
+            "a. Opción uno.\n"
+            "b, Opción dos. ]\n"
+            "Cc. Opción tres.\n"
+            "d. Opción cuatro.\n"
+            "Página 11] 20\n"
+        )
+        lines = clean_ocr_text(raw_page)
+        self.assertEqual(
+            lines,
+            [
+                "53. Según el Decreto 1/2006:",
+                "a) Opción uno.",
+                "b) Opción dos.",
+                "c) Opción tres.",
+                "d) Opción cuatro.",
+            ],
+        )
+
+    def test_strict_ocr_quality_filter_rejects_garbled_and_accepts_clean(self) -> None:
+        # Pregunta OCR limpia con códigos técnicos legítimos
+        self.assertIsNone(
+            _assess_question_quality(
+                "¿Qué agente extintor corresponde al gas IG-541 y qué norma aplica a CO2?",
+                ("FFP3", "AFFF", "CO2 al 8%", "M30 y EN 1846-1"),
+                from_ocr=True,
+            )
+        )
+        # Rechaza caracteres corruptos (£)
+        self.assertIsNotNone(
+            _assess_question_quality(
+                "¿Por cuántos años es elegido el Senado según la Constitución?",
+                ("3.", "£.", "4.", "5."),
+                from_ocr=True,
+            )
+        )
+        # Rechaza opciones colapsadas/duplicadas
+        self.assertIsNotNone(
+            _assess_question_quality(
+                "Indique el rango de inflamabilidad del propano:",
+                ("2,2 - 9,5", "2,2 - 9,5", "1,5 - 7,6", "5,0 - 15,0"),
+                from_ocr=True,
+            )
+        )
+        # Rechaza tokens OCR pegados ilegibles
+        self.assertIsNotNone(
+            _assess_question_quality(
+                "¿A qué distancia deben colocarse los tabiques palomeros?",
+                ("De 0 a 50 cm", "De50cmatm", "De 1 m a 1,5 m", "De 1,5 a 2 m"),
+                from_ocr=True,
+            )
+        )
+        # Rechaza preguntas con menos de 4 opciones
+        self.assertIsNotNone(
+            _assess_question_quality(
+                "Pregunta incompleta con solo tres opciones:",
+                ("Opción A", "Opción B", "Opción C", ""),
+                from_ocr=True,
+            )
+        )
+
+    def test_ocr_stream_recovers_single_digit_question_typo_and_skips_psicotecnico(self) -> None:
+        # Simula 2019 ordinario: psicotécnico (págs 1..12) + portada temario (pág 13) + temario (pág 14)
+        pages = [
+            "JRI JRI JRI JRI JRI",
+            "ESTA PAGINA ESTA EN BLANCO INTENCIONADAMENTE",
+            "A continuación, se presenta una serie de figuras...",
+            "Cuadro-Base Parte A Parte B",
+            "GRUPO DE ANALISIS RESPUESTAS",
+            "Cuadro-Base",
+            "JRI JRI JRI JRI",
+            "PRUEBAS SELECTIVAS PARA EL INGRESO EN EL CUERPO DE BOMBEROS DE LA COMUNIDAD DE MADRID",
+            "37. Pregunta de temario",
+        ]
+        start_idx, end_idx = _detect_temario_page_range_from_texts(pages)
+        self.assertEqual(start_idx, 7)
+        self.assertEqual(end_idx, 9)
+
+        # Recuperación de error OCR de un solo dígito (45. entre 54. y 56. -> 55.)
+        # y recuperación de la siguiente pregunta secuencial (57.) tras una pregunta incompleta (56.)
+        stream = [
+            (20, "54. Según el PLATERCAM, ¿quién controla la información recibida?", True),
+            (20, "a) El Director del Plan.", True),
+            (20, "b) El Delegado del Gobierno.", True),
+            (20, "c) El Director de Operaciones.", True),
+            (20, "d) El Consejero competente.", True),
+            (20, "45. Según el PLATERCAM, ¿qué municipios deben elaborar PLATERMU?", True),
+            (20, "a) Más de 5.000 habitantes.", True),
+            (20, "b) Más de 20.000 habitantes.", True),
+            (20, "c) Más de 50.000 habitantes.", True),
+            (20, "d) Todos los municipios.", True),
+            (21, "56. Pregunta incompleta con solo dos opciones detectadas:", True),
+            (21, "a) Solo opción A.", True),
+            (21, "b) Solo opción B.", True),
+            (21, "57. El Grupo de Intervención conforme al PLATERCAM es:", True),
+            (21, "a) El grupo encargado de suprimir efectos.", True),
+            (21, "b) El grupo encargado de controlar efectos.", True),
+            (21, "c) El grupo de seguridad ciudadana.", True),
+            (21, "d) El grupo de socorro a la población.", True),
+        ]
+        qs, warns, _failed, _gaps = _parse_question_stream(stream, "mock_ocr.pdf")
+        self.assertEqual([q.numero for q in qs], [54, 55, 57])
+        self.assertEqual(len(warns), 1)
+        self.assertIn("pregunta 56 incompleta", warns[0])
 
 
 if __name__ == "__main__":
