@@ -2,8 +2,8 @@ name: Radar Diario BCM-OS (Oficial + Academias)
 
 on:
   schedule:
-    # 07:30 hora Madrid (CET, UTC+1) -> 06:30 UTC
-    - cron: '30 6 * * *'
+    # 07:17 hora Madrid (CET, UTC+1) -> 06:17 UTC (fuera de hora punta)
+    - cron: '17 6 * * *'
   workflow_dispatch:
     inputs:
       only:

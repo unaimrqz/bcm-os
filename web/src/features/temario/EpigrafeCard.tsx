@@ -29,6 +29,7 @@ interface EpigrafeCardProps {
   occlusionEnabled?: boolean;
   occlusionDefaultRevealed?: boolean;
   occlusionEpoch?: number;
+  searchQuery?: string;
   highlighted?: boolean;
   onSaveNotes: (
     epigrafeId: string,
@@ -47,6 +48,7 @@ export function EpigrafeCard({
   occlusionEnabled = false,
   occlusionDefaultRevealed = false,
   occlusionEpoch = 0,
+  searchQuery = '',
   highlighted = false,
   onSaveNotes,
   onStartEpigrafeTest,
@@ -88,7 +90,7 @@ export function EpigrafeCard({
     return (
       <section
         id={`epigrafe-${epigrafe.id}`}
-        className={`scroll-mt-32 pt-7 pb-3 first:pt-2 lg:scroll-mt-20 ${
+        className={`scroll-mt-44 pt-7 pb-3 first:pt-2 lg:scroll-mt-28 ${
           highlighted
             ? '-mx-3 rounded-lg bg-subtle/60 px-3 transition-colors'
             : ''
@@ -133,7 +135,7 @@ export function EpigrafeCard({
                   className="h-3.5 w-3.5 text-accent dark:text-red-400"
                   strokeWidth={1.75}
                 />
-                <span>Test ({questionCount})</span>
+                <span className="tabular-nums">Test ({questionCount})</span>
               </button>
             )}
           </div>
@@ -145,7 +147,7 @@ export function EpigrafeCard({
   return (
     <article
       id={`epigrafe-${epigrafe.id}`}
-      className={`scroll-mt-32 py-7 first:pt-2 last:pb-2 lg:scroll-mt-20 ${
+      className={`scroll-mt-44 py-7 first:pt-2 last:pb-2 lg:scroll-mt-28 ${
         highlighted
           ? '-mx-3 rounded-lg bg-subtle/60 px-3 transition-colors'
           : ''
@@ -170,10 +172,12 @@ export function EpigrafeCard({
               </span>
             )}
 
-            <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-              <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.75} />
-              {questionLabel}
-            </span>
+            {!canLaunchTest && (
+              <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.75} />
+                {questionLabel}
+              </span>
+            )}
 
             {/* Micro-indicador de Dominio del epígrafe */}
             <span
@@ -254,6 +258,7 @@ export function EpigrafeCard({
             occlusionDefaultRevealed={occlusionDefaultRevealed}
             occlusionEpoch={occlusionEpoch}
             failedQuotes={failedQuotes}
+            searchQuery={searchQuery}
           />
         </aside>
       )}
@@ -266,6 +271,7 @@ export function EpigrafeCard({
           occlusionDefaultRevealed={occlusionDefaultRevealed}
           occlusionEpoch={occlusionEpoch}
           failedQuotes={failedQuotes}
+          searchQuery={searchQuery}
         />
       )}
 

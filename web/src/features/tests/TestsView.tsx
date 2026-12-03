@@ -666,31 +666,38 @@ export function TestsView({
           }`}
         >
           <header className="space-y-4 border-b border-edge pb-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h1 className="text-xl font-semibold tracking-tight text-ink sm:text-2xl">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-3">
+                <h1 className="min-w-0 text-xl font-semibold tracking-tight text-ink sm:text-2xl">
                   Motor de Tests CAM
                 </h1>
-                <p className="mt-1 text-sm text-ink-secondary">
-                  Corrección oficial con penalización{' '}
-                  <span className="font-mono text-xs text-ink">-1/3</span> y
-                  trazabilidad directa al epígrafe.
-                </p>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadCatalog();
+                    void loadHistory();
+                    void loadAnalytics(true);
+                  }}
+                  aria-label="Actualizar banco, dominio e historial"
+                  title="Actualizar banco, dominio e historial"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-md border border-edge bg-surface text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:w-auto sm:px-3"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${
+                      analyticsLoading ? 'animate-spin' : ''
+                    }`}
+                    strokeWidth={1.75}
+                  />
+                  <span className="hidden sm:inline">Actualizar</span>
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  void loadCatalog();
-                  void loadHistory();
-                  void loadAnalytics(true);
-                }}
-                aria-label="Actualizar banco, dominio e historial"
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-edge bg-surface px-3 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink"
-              >
-                <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
-                <span className="hidden sm:inline">Actualizar</span>
-              </button>
+              <p className="text-sm text-ink-secondary">
+                Corrección oficial con penalización{' '}
+                <span className="font-mono text-xs text-ink">-1/3</span> y
+                trazabilidad directa al epígrafe.
+              </p>
             </div>
 
             {/* Sub-navegación interna: Nuevo test / Dominio / Historial / Importar JSON */}

@@ -324,33 +324,37 @@ export function FsrsView({
       }`}
     >
       {/* Cabecera */}
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-ink sm:text-2xl">
+      <header className="space-y-1">
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="min-w-0 text-xl font-semibold tracking-tight text-ink sm:text-2xl">
             Repaso Espaciado FSRS
           </h1>
-          <p className="mt-1 text-sm text-ink-secondary">
-            Algoritmo <span className="font-mono text-xs text-ink">ts-fsrs</span>{' '}
-            para consolidar fallos de tests y flashcards del temario oficial.
-          </p>
+
+          <button
+            type="button"
+            onClick={() => {
+              void loadWorkspace(true);
+              void loadAnalytics(true);
+            }}
+            disabled={refreshing}
+            aria-label="Actualizar cola FSRS y dominio"
+            title="Actualizar cola FSRS y dominio"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-md border border-edge bg-surface text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 sm:w-auto sm:px-3"
+          >
+            <RefreshCw
+              className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${
+                refreshing ? 'animate-spin' : ''
+              }`}
+              strokeWidth={1.75}
+            />
+            <span className="hidden sm:inline">Actualizar</span>
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            void loadWorkspace(true);
-            void loadAnalytics(true);
-          }}
-          disabled={refreshing}
-          aria-label="Actualizar cola FSRS y dominio"
-          className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-edge bg-surface px-3 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink disabled:opacity-50"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
-            strokeWidth={1.75}
-          />
-          <span className="hidden sm:inline">Actualizar</span>
-        </button>
+        <p className="text-sm text-ink-secondary">
+          Algoritmo <span className="font-mono text-xs text-ink">ts-fsrs</span>{' '}
+          para consolidar fallos de tests y flashcards del temario oficial.
+        </p>
       </header>
 
       {workspaceState.status === 'loading' && (

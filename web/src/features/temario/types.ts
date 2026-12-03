@@ -17,6 +17,15 @@ export interface TemaSearchResult {
   matchedEpigrafes: EpigrafeIndexItem[];
 }
 
+export interface GlobalContentSearchResult {
+  id: string;
+  tema_id: number;
+  codigo_jerarquico: string;
+  titulo: string;
+  pagina_pdf: number | null;
+  snippet: string;
+}
+
 export type SaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
 export interface SaveNotesResult {

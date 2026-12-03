@@ -63,3 +63,30 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+mark[data-search-match='true'] {
+  border-radius: 2px;
+  background-color: #fef08a;
+  color: #111827;
+  padding: 0 2px;
+}
+
+.dark mark[data-search-match='true'] {
+  background-color: #42351a;
+  color: #fde68a;
+}
+
+mark[data-search-match='true'][data-search-active='true'] {
+  background-color: #f59e0b;
+  color: #111827;
+  outline: 1px solid #b45309;
+  outline-offset: 0;
+}
+
+.dark mark[data-search-match='true'][data-search-active='true'] {
+  background-color: #d97706;
+  color: #0b0c0e;
+  outline: 1px solid #fcd34d;
+  outline-offset: 0;
+}
+

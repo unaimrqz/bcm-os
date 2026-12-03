@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Eye,
   EyeOff,
   HelpCircle,
@@ -19,6 +20,10 @@ import {
   getMasteryToneClasses,
   type FailedQuoteHighlight,
 } from '../../lib/learningEngine';
+import {
+  MIN_SEARCH_QUERY_LENGTH,
+  normalizeSearchTerm,
+} from '../../lib/textSearch';
 import { countOcclusionTargetsInMarkdown } from './activeReading';
 import { BLOQUE_META, formatTemaNumber } from './constants';
 import { EpigrafeCard } from './EpigrafeCard';
@@ -69,6 +74,18 @@ export function TemarioView({
   const [highlightedEpigrafeId, setHighlightedEpigrafeId] = useState<
     string | null
   >(null);
+
+  // Buscador dentro del tema abierto
+  const [inTemaSearchOpen, setInTemaSearchOpen] = useState(false);
+  const [inTemaSearchQuery, setInTemaSearchQuery] = useState('');
+  const [appliedInTemaQuery, setAppliedInTemaQuery] = useState('');
+  const [inTemaMatchCount, setInTemaMatchCount] = useState(0);
+  const [inTemaActiveIndex, setInTemaActiveIndex] = useState(0);
+
+  const inTemaSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const epigrafesContainerRef = useRef<HTMLDivElement | null>(null);
+  const matchElementsRef = useRef<HTMLElement[]>([]);
+  const pendingMatchEpigrafeRef = useRef<string | null>(null);
 
   const closeMobileDrawer = useCallback(() => {
     setMobileDrawerOpen(false);
@@ -133,14 +150,179 @@ export function TemarioView({
     return () => window.cancelAnimationFrame(frame);
   }, [isActive, pendingEpigrafeId, detail, scrollToEpigrafe]);
 
+  // Debounce ligero al escribir en el buscador del tema abierto
+  useEffect(() => {
+    if (!inTemaSearchOpen) {
+      setAppliedInTemaQuery('');
+      return;
+    }
+
+    const trimmed = inTemaSearchQuery.trim();
+    if (normalizeSearchTerm(trimmed).length < MIN_SEARCH_QUERY_LENGTH) {
+      setAppliedInTemaQuery('');
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setAppliedInTemaQuery(trimmed);
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [inTemaSearchOpen, inTemaSearchQuery]);
+
+  const focusInTemaMatch = useCallback((index: number, shouldScroll: boolean) => {
+    const elements = matchElementsRef.current;
+    for (const el of elements) {
+      el.removeAttribute('data-search-active');
+    }
+
+    if (elements.length === 0) {
+      setInTemaActiveIndex(0);
+      return;
+    }
+
+    const safeIdx = ((index % elements.length) + elements.length) % elements.length;
+    const target = elements[safeIdx];
+    target.setAttribute('data-search-active', 'true');
+    setInTemaActiveIndex(safeIdx);
+
+    if (shouldScroll) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, []);
+
+  // Recolecta las coincidencias renderizadas en DOM tras actualizar consulta o tema
+  useEffect(() => {
+    if (
+      !appliedInTemaQuery ||
+      detail.status !== 'ready' ||
+      detail.temaId !== selectedTemaId
+    ) {
+      for (const el of matchElementsRef.current) {
+        el.removeAttribute('data-search-active');
+      }
+      matchElementsRef.current = [];
+      setInTemaMatchCount(0);
+      setInTemaActiveIndex(0);
+      return;
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      const container = epigrafesContainerRef.current;
+      if (!container) return;
+
+      const marks = Array.from(
+        container.querySelectorAll<HTMLElement>('mark[data-search-match="true"]')
+      );
+      matchElementsRef.current = marks;
+      setInTemaMatchCount(marks.length);
+
+      if (marks.length === 0) {
+        pendingMatchEpigrafeRef.current = null;
+        setInTemaActiveIndex(0);
+        return;
+      }
+
+      let initialIdx = 0;
+      const targetEpId = pendingMatchEpigrafeRef.current;
+      if (targetEpId) {
+        const epContainer = document.getElementById(`epigrafe-${targetEpId}`);
+        if (epContainer) {
+          const foundIdx = marks.findIndex((mark) =>
+            epContainer.contains(mark)
+          );
+          if (foundIdx !== -1) {
+            initialIdx = foundIdx;
+          }
+        }
+        pendingMatchEpigrafeRef.current = null;
+      }
+
+      focusInTemaMatch(initialIdx, true);
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [
+    appliedInTemaQuery,
+    detail,
+    selectedTemaId,
+    occlusionEnabled,
+    focusInTemaMatch,
+  ]);
+
+  const handleToggleInTemaSearch = useCallback(() => {
+    setInTemaSearchOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        window.requestAnimationFrame(() => {
+          inTemaSearchInputRef.current?.focus();
+        });
+      } else {
+        setInTemaSearchQuery('');
+        setAppliedInTemaQuery('');
+        pendingMatchEpigrafeRef.current = null;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCloseInTemaSearch = useCallback(() => {
+    setInTemaSearchOpen(false);
+    setInTemaSearchQuery('');
+    setAppliedInTemaQuery('');
+    pendingMatchEpigrafeRef.current = null;
+  }, []);
+
+  const handleStepInTemaMatch = useCallback(
+    (delta: number) => {
+      if (matchElementsRef.current.length === 0) return;
+      focusInTemaMatch(inTemaActiveIndex + delta, true);
+    },
+    [focusInTemaMatch, inTemaActiveIndex]
+  );
+
   const handleSelectTema = useCallback(
-    (temaId: number, epigrafeId?: string) => {
+    (temaId: number, epigrafeId?: string, highlightTerm?: string) => {
       closeMobileDrawer();
       setTocOpen(false);
 
+      const cleanHighlight = highlightTerm?.trim() ?? '';
+      if (
+        cleanHighlight &&
+        normalizeSearchTerm(cleanHighlight).length >= MIN_SEARCH_QUERY_LENGTH
+      ) {
+        setInTemaSearchOpen(true);
+        setInTemaSearchQuery(cleanHighlight);
+        setAppliedInTemaQuery(cleanHighlight);
+        pendingMatchEpigrafeRef.current = epigrafeId ?? null;
+      } else if (temaId !== selectedTemaId) {
+        setInTemaSearchOpen(false);
+        setInTemaSearchQuery('');
+        setAppliedInTemaQuery('');
+        pendingMatchEpigrafeRef.current = null;
+      }
+
       if (temaId === selectedTemaId) {
         if (epigrafeId) {
-          scrollToEpigrafe(epigrafeId);
+          if (cleanHighlight) {
+            // Si ya estamos en el tema y la consulta coincide, enfocar la coincidencia del epígrafe
+            window.requestAnimationFrame(() => {
+              const epEl = document.getElementById(`epigrafe-${epigrafeId}`);
+              const marks = matchElementsRef.current;
+              if (epEl && marks.length > 0) {
+                const idx = marks.findIndex((m) => epEl.contains(m));
+                if (idx !== -1) {
+                  focusInTemaMatch(idx, true);
+                  setHighlightedEpigrafeId(epigrafeId);
+                  pendingMatchEpigrafeRef.current = null;
+                  return;
+                }
+              }
+              scrollToEpigrafe(epigrafeId);
+            });
+          } else {
+            scrollToEpigrafe(epigrafeId);
+          }
         } else {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
@@ -155,7 +337,13 @@ export function TemarioView({
         window.scrollTo({ top: 0, behavior: 'auto' });
       }
     },
-    [closeMobileDrawer, scrollToEpigrafe, selectTema, selectedTemaId]
+    [
+      closeMobileDrawer,
+      focusInTemaMatch,
+      scrollToEpigrafe,
+      selectTema,
+      selectedTemaId,
+    ]
   );
 
   // Navegación externa (ej: desde el Motor de Tests hacia un epígrafe concreto)
@@ -288,16 +476,22 @@ export function TemarioView({
     );
   }
 
+  const hasReadyEpigrafes =
+    selectedTema !== null &&
+    detail.status === 'ready' &&
+    detail.temaId === selectedTema.id &&
+    detail.epigrafes.length > 0;
+
   return (
     <div className="flex min-h-[calc(100dvh-3.5rem)] flex-col lg:flex-row">
-      {/* Barra móvil fija bajo la cabecera para elegir tema o buscar */}
+      {/* Barra móvil fija bajo la cabecera para elegir tema o buscar en los 35 temas */}
       <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-10 border-b border-edge bg-surface lg:hidden">
-        <div className="flex items-center gap-2 px-3 py-2">
+        <div className="flex h-14 items-center gap-2 px-3">
           <button
             type="button"
             onClick={() => openMobileDrawer(false)}
             aria-label="Abrir selector de temas"
-            className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-edge bg-canvas px-3 text-left transition-colors hover:border-edge-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="flex h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-edge bg-canvas px-3 text-left transition-colors hover:border-edge-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <div className="flex min-w-0 items-center gap-2">
               <List
@@ -328,8 +522,9 @@ export function TemarioView({
           <button
             type="button"
             onClick={() => openMobileDrawer(true)}
-            aria-label="Buscar tema o epígrafe"
-            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border border-edge bg-canvas text-ink-secondary transition-colors hover:border-edge-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            aria-label="Buscar en los 35 temas"
+            title="Buscar en los 35 temas"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-edge bg-canvas text-ink-secondary transition-colors hover:border-edge-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <Search className="h-4 w-4" strokeWidth={1.75} />
           </button>
@@ -405,12 +600,16 @@ export function TemarioView({
 
       {/* Área principal de lectura */}
       <main className="min-w-0 flex-1">
-        <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
-          {selectedTema && (
-            <>
-              <header className="border-b border-edge pb-5">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+        {selectedTema && (
+          <>
+            <div className="mx-auto max-w-3xl px-4 pt-6 sm:px-6 sm:pt-8 lg:px-10">
+              <header
+                className={`pb-5 ${
+                  hasReadyEpigrafes ? '' : 'border-b border-edge'
+                }`}
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-ink-muted">
                     <span className="font-semibold uppercase tracking-wider">
                       {BLOQUE_META[selectedTema.bloque].codigo}
                     </span>
@@ -436,7 +635,7 @@ export function TemarioView({
                     disabled={detail.status === 'loading'}
                     aria-label="Recargar tema actual"
                     title="Recargar epígrafes"
-                    className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-edge bg-surface px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                    className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-edge bg-surface px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${
@@ -454,147 +653,271 @@ export function TemarioView({
 
                 {detail.status === 'ready' &&
                   detail.temaId === selectedTema.id && (
-                    <div className="mt-3 space-y-3">
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-secondary">
-                        <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                          <BookOpen
-                            className="h-3.5 w-3.5 text-ink-muted"
+                    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-secondary">
+                      <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                        <BookOpen
+                          className="h-3.5 w-3.5 text-ink-muted"
+                          strokeWidth={1.75}
+                        />
+                        {detail.epigrafes.length === 1
+                          ? '1 epígrafe'
+                          : `${detail.epigrafes.length} epígrafes`}
+                      </span>
+
+                      <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                        <HelpCircle
+                          className="h-3.5 w-3.5 text-ink-muted"
+                          strokeWidth={1.75}
+                        />
+                        {detail.totalActiveQuestions === 1
+                          ? '1 pregunta activa'
+                          : `${detail.totalActiveQuestions} preguntas activas`}
+                      </span>
+
+                      {(() => {
+                        const temaPct =
+                          selectedTemaMastery?.masteryPct ?? null;
+                        const tone = getMasteryToneClasses(temaPct);
+                        return (
+                          <span
+                            className={`inline-flex items-center rounded-md px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${tone.badge}`}
+                          >
+                            {temaPct !== null
+                              ? `Dominio ${temaPct}%`
+                              : 'Sin evaluar'}
+                          </span>
+                        );
+                      })()}
+
+                      {temaFailedQuotes.length > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 font-mono text-[11px] font-medium text-[#B91C1C] tabular-nums dark:border-[#4A2125] dark:bg-[#261315] dark:text-[#FCA5A5]">
+                          {temaFailedQuotes.length === 1
+                            ? '1 zona fallada en test'
+                            : `${temaFailedQuotes.length} zonas falladas en test`}
+                        </span>
+                      )}
+
+                      {correctionsCount > 0 && (
+                        <span className="inline-flex items-center gap-1.5 rounded-md bg-[#FFFBEB] px-2 py-0.5 font-medium text-[#92400E] tabular-nums dark:bg-[#231C0E] dark:text-[#FCD34D]">
+                          <AlertTriangle
+                            className="h-3.5 w-3.5"
                             strokeWidth={1.75}
                           />
-                          {detail.epigrafes.length === 1
-                            ? '1 epígrafe'
-                            : `${detail.epigrafes.length} epígrafes`}
+                          {correctionsCount === 1
+                            ? '1 corrección 2026'
+                            : `${correctionsCount} correcciones 2026`}
                         </span>
-
-                        <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                          <HelpCircle
-                            className="h-3.5 w-3.5 text-ink-muted"
-                            strokeWidth={1.75}
-                          />
-                          {detail.totalActiveQuestions === 1
-                            ? '1 pregunta activa'
-                            : `${detail.totalActiveQuestions} preguntas activas`}
-                        </span>
-
-                        {(() => {
-                          const temaPct =
-                            selectedTemaMastery?.masteryPct ?? null;
-                          const tone = getMasteryToneClasses(temaPct);
-                          return (
-                            <span
-                              className={`inline-flex items-center rounded-md px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${tone.badge}`}
-                            >
-                              {temaPct !== null
-                                ? `Dominio ${temaPct}%`
-                                : 'Sin evaluar'}
-                            </span>
-                          );
-                        })()}
-
-                        {temaFailedQuotes.length > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 font-mono text-[11px] font-medium text-[#B91C1C] tabular-nums dark:border-[#4A2125] dark:bg-[#261315] dark:text-[#FCA5A5]">
-                            {temaFailedQuotes.length === 1
-                              ? '1 zona fallada en test'
-                              : `${temaFailedQuotes.length} zonas falladas en test`}
-                          </span>
-                        )}
-
-                        {correctionsCount > 0 && (
-                          <span className="inline-flex items-center gap-1.5 rounded-md bg-[#FFFBEB] px-2 py-0.5 font-medium text-[#92400E] tabular-nums dark:bg-[#231C0E] dark:text-[#FCD34D]">
-                            <AlertTriangle
-                              className="h-3.5 w-3.5"
-                              strokeWidth={1.75}
-                            />
-                            {correctionsCount === 1
-                              ? '1 corrección 2026'
-                              : `${correctionsCount} correcciones 2026`}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Barra de Lectura Activa: Modo Oclusión Activa (Recuerdo) */}
-                      {detail.epigrafes.length > 0 && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-edge bg-surface px-3 py-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={occlusionEnabled}
-                              onClick={() => {
-                                setOcclusionEnabled((prev) => {
-                                  const next = !prev;
-                                  if (next) {
-                                    setOcclusionAllRevealed(false);
-                                    setOcclusionEpoch((e) => e + 1);
-                                  }
-                                  return next;
-                                });
-                              }}
-                              className={`inline-flex min-h-9 items-center gap-2 rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                                occlusionEnabled
-                                  ? 'border-accent bg-accent text-white hover:bg-accent-hover'
-                                  : 'border-edge bg-canvas text-ink hover:border-edge-strong hover:bg-subtle'
-                              }`}
-                            >
-                              {occlusionEnabled ? (
-                                <EyeOff
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={1.75}
-                                />
-                              ) : (
-                                <Eye
-                                  className="h-3.5 w-3.5 text-ink-muted"
-                                  strokeWidth={1.75}
-                                />
-                              )}
-                              <span>Modo Oclusión Activa (Recuerdo)</span>
-                            </button>
-
-                            <span className="font-mono text-[11px] text-ink-muted tabular-nums">
-                              {occlusionEnabled
-                                ? `${temaOcclusionCount} ${
-                                    temaOcclusionCount === 1
-                                      ? 'dato enmascarado'
-                                      : 'datos enmascarados'
-                                  }`
-                                : 'Enmascara plazos, artículos y modales'}
-                            </span>
-                          </div>
-
-                          {occlusionEnabled && temaOcclusionCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOcclusionAllRevealed((prev) => !prev);
-                                setOcclusionEpoch((e) => e + 1);
-                              }}
-                              className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-edge bg-canvas px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                            >
-                              {occlusionAllRevealed ? (
-                                <>
-                                  <EyeOff
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={1.75}
-                                  />
-                                  <span>Ocultar todo</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Eye
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={1.75}
-                                  />
-                                  <span>Revelar todo</span>
-                                </>
-                              )}
-                            </button>
-                          )}
-                        </div>
                       )}
                     </div>
                   )}
               </header>
+            </div>
 
+            {/* Sub-barra sticky compacta: Modo Oclusión Activa + Buscador dentro del tema */}
+            {hasReadyEpigrafes && (
+              <div
+                role="region"
+                aria-label="Herramientas de lectura del tema"
+                className="sticky top-[calc(7rem+env(safe-area-inset-top))] z-10 border-y border-edge bg-surface lg:top-[calc(3.5rem+env(safe-area-inset-top))]"
+              >
+                <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-10">
+                  <div className="flex items-center justify-between gap-2 py-2">
+                    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={occlusionEnabled}
+                        onClick={() => {
+                          setOcclusionEnabled((prev) => {
+                            const next = !prev;
+                            if (next) {
+                              setOcclusionAllRevealed(false);
+                              setOcclusionEpoch((e) => e + 1);
+                            }
+                            return next;
+                          });
+                        }}
+                        title="Enmascara plazos, artículos y modales para practicar recuerdo activo"
+                        className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          occlusionEnabled
+                            ? 'border-accent bg-accent text-white hover:bg-accent-hover'
+                            : 'border-edge bg-canvas text-ink hover:border-edge-strong hover:bg-subtle'
+                        }`}
+                      >
+                        {occlusionEnabled ? (
+                          <EyeOff
+                            className="h-3.5 w-3.5 shrink-0"
+                            strokeWidth={1.75}
+                          />
+                        ) : (
+                          <Eye
+                            className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+                            strokeWidth={1.75}
+                          />
+                        )}
+                        <span className="sm:hidden">Oclusión</span>
+                        <span className="hidden sm:inline">
+                          Modo Oclusión Activa
+                        </span>
+                        {occlusionEnabled && (
+                          <span className="rounded bg-black/15 px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums">
+                            {temaOcclusionCount}
+                          </span>
+                        )}
+                      </button>
+
+                      {occlusionEnabled && temaOcclusionCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOcclusionAllRevealed((prev) => !prev);
+                            setOcclusionEpoch((e) => e + 1);
+                          }}
+                          className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-edge bg-canvas px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          {occlusionAllRevealed ? (
+                            <>
+                              <EyeOff
+                                className="h-3.5 w-3.5 shrink-0"
+                                strokeWidth={1.75}
+                              />
+                              <span className="sm:hidden">Ocultar</span>
+                              <span className="hidden sm:inline">
+                                Ocultar todo
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye
+                                className="h-3.5 w-3.5 shrink-0"
+                                strokeWidth={1.75}
+                              />
+                              <span className="sm:hidden">Revelar</span>
+                              <span className="hidden sm:inline">
+                                Revelar todo
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleInTemaSearch}
+                      aria-expanded={inTemaSearchOpen}
+                      aria-label="Buscar palabra clave en este tema"
+                      title="Buscar en el texto de este tema"
+                      className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                        inTemaSearchOpen
+                          ? 'border-ink bg-ink text-canvas'
+                          : 'border-edge bg-canvas text-ink-secondary hover:border-edge-strong hover:bg-subtle hover:text-ink'
+                      }`}
+                    >
+                      <Search className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      <span className="sm:hidden">En tema</span>
+                      <span className="hidden sm:inline">Buscar en tema</span>
+                      {appliedInTemaQuery && (
+                        <span className="font-mono text-[11px] opacity-85 tabular-nums">
+                          {inTemaMatchCount}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+
+                  {inTemaSearchOpen && (
+                    <div className="flex items-center gap-1.5 border-t border-edge py-2">
+                      <div className="relative min-w-0 flex-1">
+                        <Search
+                          className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+                          strokeWidth={1.75}
+                        />
+                        <input
+                          ref={inTemaSearchInputRef}
+                          type="search"
+                          value={inTemaSearchQuery}
+                          onChange={(e) => setInTemaSearchQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleStepInTemaMatch(e.shiftKey ? -1 : 1);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              handleCloseInTemaSearch();
+                            }
+                          }}
+                          placeholder="Buscar en este tema..."
+                          aria-label="Buscar palabra clave en el tema actual"
+                          className="min-h-10 w-full rounded-md border border-edge bg-canvas py-1.5 pr-8 pl-8 text-base text-ink placeholder:text-ink-muted transition-colors focus:border-edge-strong focus:outline-none focus:ring-2 focus:ring-accent/25 sm:min-h-9 sm:text-sm"
+                        />
+                        {inTemaSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInTemaSearchQuery('');
+                              setAppliedInTemaQuery('');
+                              inTemaSearchInputRef.current?.focus();
+                            }}
+                            aria-label="Limpiar búsqueda en el tema"
+                            className="absolute top-1/2 right-1 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-ink-muted hover:bg-subtle hover:text-ink"
+                          >
+                            <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          </button>
+                        )}
+                      </div>
+
+                      {appliedInTemaQuery && (
+                        <span
+                          aria-live="polite"
+                          className="shrink-0 font-mono text-xs text-ink-secondary tabular-nums"
+                        >
+                          {inTemaMatchCount > 0
+                            ? `${inTemaActiveIndex + 1} / ${inTemaMatchCount}`
+                            : '0 / 0'}
+                        </span>
+                      )}
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleStepInTemaMatch(-1)}
+                          disabled={inTemaMatchCount === 0}
+                          aria-label="Coincidencia anterior"
+                          title="Anterior (Shift+Enter)"
+                          className="inline-flex h-10 w-9 items-center justify-center rounded-md border border-edge bg-canvas text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40 sm:h-9"
+                        >
+                          <ChevronUp className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStepInTemaMatch(1)}
+                          disabled={inTemaMatchCount === 0}
+                          aria-label="Coincidencia siguiente"
+                          title="Siguiente (Enter)"
+                          className="inline-flex h-10 w-9 items-center justify-center rounded-md border border-edge bg-canvas text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40 sm:h-9"
+                        >
+                          <ChevronDown
+                            className="h-4 w-4"
+                            strokeWidth={1.75}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCloseInTemaSearch}
+                          aria-label="Cerrar búsqueda en el tema"
+                          title="Cerrar (Escape)"
+                          className="inline-flex h-10 w-9 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:h-9"
+                        >
+                          <X className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="mx-auto max-w-3xl px-4 pb-6 sm:px-6 sm:pb-8 lg:px-10">
               {/* Estado de carga de epígrafes */}
               {detail.status === 'loading' && (
                 <div className="flex items-center justify-center gap-2.5 py-16 text-sm text-ink-secondary">
@@ -758,7 +1081,10 @@ export function TemarioView({
                         )}
 
                         {/* Lista editorial de epígrafes */}
-                        <div className="divide-y divide-edge">
+                        <div
+                          ref={epigrafesContainerRef}
+                          className="divide-y divide-edge"
+                        >
                           {detail.epigrafes.map((epigrafe) => {
                             const ownFailed =
                               learningAnalytics?.failedQuotesByEpigrafe[
@@ -788,6 +1114,7 @@ export function TemarioView({
                                 occlusionEnabled={occlusionEnabled}
                                 occlusionDefaultRevealed={occlusionAllRevealed}
                                 occlusionEpoch={occlusionEpoch}
+                                searchQuery={appliedInTemaQuery}
                                 highlighted={
                                   highlightedEpigrafeId === epigrafe.id
                                 }
@@ -851,9 +1178,9 @@ export function TemarioView({
                   </button>
                 )}
               </nav>
-            </>
-          )}
-        </div>
+            </div>
+          </>
+        )}
       </main>
     </div>
   );

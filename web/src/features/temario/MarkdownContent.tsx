@@ -11,6 +11,12 @@ import {
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { FailedQuoteHighlight } from '../../lib/learningEngine';
+import { MarkdownFigure } from '../../lib/MarkdownFigure';
+import {
+  MIN_SEARCH_QUERY_LENGTH,
+  normalizeSearchTerm,
+  splitTextBySearchTerm,
+} from '../../lib/textSearch';
 import {
   OCCLUSION_CATEGORY_LABELS,
   splitTextByFailedQuotes,
@@ -25,6 +31,7 @@ interface MarkdownContentProps {
   occlusionDefaultRevealed?: boolean;
   occlusionEpoch?: number;
   failedQuotes?: readonly FailedQuoteHighlight[];
+  searchQuery?: string;
 }
 
 interface OcclusionChipProps {
@@ -77,6 +84,30 @@ interface TransformOptions {
   occlusionDefaultRevealed: boolean;
   occlusionEpoch: number;
   failedQuotes: readonly FailedQuoteHighlight[];
+  searchQuery: string;
+}
+
+function renderStringWithSearch(
+  text: string,
+  searchQuery: string,
+  keyPrefix: string
+): ReactNode {
+  if (!searchQuery) return text;
+  const segments = splitTextBySearchTerm(text, searchQuery);
+  if (segments.length === 1 && segments[0].kind === 'text') {
+    return text;
+  }
+
+  return segments.map((seg, idx) => {
+    if (seg.kind === 'text') {
+      return <span key={`${keyPrefix}-st-${idx}`}>{seg.text}</span>;
+    }
+    return (
+      <mark key={`${keyPrefix}-sm-${idx}`} data-search-match="true">
+        {seg.text}
+      </mark>
+    );
+  });
 }
 
 function renderStringWithOcclusion(
@@ -84,15 +115,25 @@ function renderStringWithOcclusion(
   options: TransformOptions,
   keyPrefix: string
 ): ReactNode {
-  if (!options.occlusionEnabled) return text;
+  if (!options.occlusionEnabled) {
+    return renderStringWithSearch(text, options.searchQuery, keyPrefix);
+  }
   const segments = tokenizeOcclusionSegments(text);
   if (segments.length === 1 && segments[0].kind === 'text') {
-    return text;
+    return renderStringWithSearch(text, options.searchQuery, keyPrefix);
   }
 
   return segments.map((seg, idx) => {
     if (seg.kind === 'text') {
-      return <span key={`${keyPrefix}-t-${idx}`}>{seg.text}</span>;
+      return (
+        <span key={`${keyPrefix}-t-${idx}`}>
+          {renderStringWithSearch(
+            seg.text,
+            options.searchQuery,
+            `${keyPrefix}-t-${idx}`
+          )}
+        </span>
+      );
     }
     return (
       <OcclusionChip
@@ -159,7 +200,11 @@ function enhanceChildren(
   options: TransformOptions,
   keyPrefix: string
 ): ReactNode {
-  if (!options.occlusionEnabled && options.failedQuotes.length === 0) {
+  if (
+    !options.occlusionEnabled &&
+    options.failedQuotes.length === 0 &&
+    !options.searchQuery
+  ) {
     return children;
   }
 
@@ -170,13 +215,15 @@ function enhanceChildren(
     }
 
     if (isValidElement(child)) {
-      // No alterar bloques de código, botones, chips o marcas ya procesadas
+      // No alterar bloques de código, botones, chips, figuras o marcas ya procesadas
       if (
         child.type === 'code' ||
         child.type === 'pre' ||
         child.type === 'button' ||
         child.type === 'mark' ||
-        child.type === OcclusionChip
+        child.type === 'img' ||
+        child.type === OcclusionChip ||
+        child.type === MarkdownFigure
       ) {
         return child;
       }
@@ -253,6 +300,9 @@ function buildReadingComponents(options: TransformOptions): Components {
         {children}
       </a>
     ),
+    img: ({ src, alt, title }) => (
+      <MarkdownFigure src={src} alt={alt} title={title} />
+    ),
     code: ({ className, children }) => {
       const isBlock = Boolean(className);
       if (isBlock) {
@@ -325,6 +375,9 @@ function buildCalloutComponents(options: TransformOptions): Components {
     strong: ({ children }) => (
       <strong className="font-semibold">{children}</strong>
     ),
+    img: ({ src, alt, title }) => (
+      <MarkdownFigure src={src} alt={alt} title={title} />
+    ),
     code: ({ children }) => (
       <code className="rounded bg-black/5 px-1 py-0.5 font-mono text-xs dark:bg-white/10">
         {children}
@@ -340,13 +393,22 @@ export function MarkdownContent({
   occlusionDefaultRevealed = false,
   occlusionEpoch = 0,
   failedQuotes = [],
+  searchQuery = '',
 }: MarkdownContentProps) {
+  const effectiveSearchQuery = useMemo(() => {
+    const trimmed = searchQuery.trim();
+    return normalizeSearchTerm(trimmed).length >= MIN_SEARCH_QUERY_LENGTH
+      ? trimmed
+      : '';
+  }, [searchQuery]);
+
   const components = useMemo(() => {
     const options: TransformOptions = {
       occlusionEnabled,
       occlusionDefaultRevealed,
       occlusionEpoch,
       failedQuotes,
+      searchQuery: effectiveSearchQuery,
     };
     return variant === 'callout'
       ? buildCalloutComponents(options)
@@ -357,6 +419,7 @@ export function MarkdownContent({
     occlusionDefaultRevealed,
     occlusionEpoch,
     failedQuotes,
+    effectiveSearchQuery,
   ]);
 
   return (
