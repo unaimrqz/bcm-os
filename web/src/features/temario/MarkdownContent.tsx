@@ -12,6 +12,7 @@ import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { FailedQuoteHighlight } from '../../lib/learningEngine';
 import { MarkdownFigure } from '../../lib/MarkdownFigure';
+import { preprocessTemarioMarkdown } from '../../lib/markdownPreprocess';
 import {
   MIN_SEARCH_QUERY_LENGTH,
   normalizeSearchTerm,
@@ -422,10 +423,15 @@ export function MarkdownContent({
     effectiveSearchQuery,
   ]);
 
+  const processedContent = useMemo(
+    () => preprocessTemarioMarkdown(content),
+    [content]
+  );
+
   return (
     <div className="min-w-0 break-words">
       <Markdown remarkPlugins={[remarkGfm]} components={components}>
-        {content}
+        {processedContent}
       </Markdown>
     </div>
   );

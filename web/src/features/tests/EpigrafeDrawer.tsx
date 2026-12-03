@@ -25,6 +25,7 @@ import {
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { MarkdownFigure } from '../../lib/MarkdownFigure';
+import { preprocessTemarioMarkdown } from '../../lib/markdownPreprocess';
 import {
   MIN_SEARCH_QUERY_LENGTH,
   normalizeSearchTerm,
@@ -211,6 +212,14 @@ export function EpigrafeDrawer({
   const markdownComponents = useMemo(
     () => buildDrawerMarkdownComponents(effectiveSearchQuery),
     [effectiveSearchQuery]
+  );
+
+  const processedContent = useMemo(
+    () =>
+      state.status === 'ready' && state.epigrafe
+        ? preprocessTemarioMarkdown(state.epigrafe.contenido_md)
+        : '',
+    [state]
   );
 
   // Reiniciar búsqueda local al cambiar de epígrafe
@@ -522,13 +531,13 @@ export function EpigrafeDrawer({
                 </aside>
               )}
 
-              {state.epigrafe.contenido_md.trim() ? (
+              {processedContent.trim() ? (
                 <div className="min-w-0 break-words">
                   <Markdown
                     remarkPlugins={[remarkGfm]}
                     components={markdownComponents}
                   >
-                    {state.epigrafe.contenido_md}
+                    {processedContent}
                   </Markdown>
                 </div>
               ) : (
