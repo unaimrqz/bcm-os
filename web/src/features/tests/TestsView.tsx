@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
+  Brain,
   ClipboardCheck,
   FileJson,
   History,
@@ -36,6 +37,7 @@ import {
   type MasteryAttackTarget,
 } from './MasteryMapPanel';
 import { OptimalSessionBanner } from './OptimalSessionBanner';
+import { PsicotecnicosView } from './psicotecnicos';
 import { calculateCamScore, shuffleArray } from './scoring';
 import { TestConfigurator } from './TestConfigurator';
 import { TestHistoryView } from './TestHistoryView';
@@ -119,6 +121,7 @@ export function TestsView({
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
 
   const [hubTab, setHubTab] = useState<TestsHubTab>('configurar');
+  const [psicoFocused, setPsicoFocused] = useState(false);
   const [config, setConfig] = useState<TestConfig>(DEFAULT_CONFIG);
   const [screen, setScreen] = useState<ScreenState>({ kind: 'hub' });
   const [starting, setStarting] = useState(false);
@@ -661,118 +664,157 @@ export function TestsView({
 
       {screen.kind === 'hub' && (
         <div
-          className={`mx-auto space-y-6 px-4 py-6 sm:px-6 sm:py-8 ${
-            hubTab === 'dominio' ? 'max-w-5xl' : 'max-w-3xl'
-          }`}
+          className={
+            hubTab === 'psicotecnicos' && psicoFocused
+              ? ''
+              : `mx-auto space-y-6 px-4 py-6 sm:px-6 sm:py-8 ${
+                  hubTab === 'dominio' ? 'max-w-5xl' : 'max-w-3xl'
+                }`
+          }
         >
-          <header className="space-y-4 border-b border-edge pb-4">
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-3">
-                <h1 className="min-w-0 text-xl font-semibold tracking-tight text-ink sm:text-2xl">
-                  Motor de Tests CAM
-                </h1>
+          {!(hubTab === 'psicotecnicos' && psicoFocused) && (
+            <header className="space-y-4 border-b border-edge pb-4">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-3">
+                  <h1 className="min-w-0 text-xl font-semibold tracking-tight text-ink sm:text-2xl">
+                    Motor de Tests CAM
+                  </h1>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void loadCatalog();
+                      void loadHistory();
+                      void loadAnalytics(true);
+                    }}
+                    aria-label="Actualizar banco, dominio e historial"
+                    title="Actualizar banco, dominio e historial"
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-md border border-edge bg-surface text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:w-auto sm:px-3"
+                  >
+                    <RefreshCw
+                      className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${
+                        analyticsLoading ? 'animate-spin' : ''
+                      }`}
+                      strokeWidth={1.75}
+                    />
+                    <span className="hidden sm:inline">Actualizar</span>
+                  </button>
+                </div>
+
+                <p className="text-sm text-ink-secondary">
+                  Corrección oficial con penalización{' '}
+                  <span className="font-mono text-xs text-ink">-1/3</span> y
+                  trazabilidad directa al epígrafe.
+                </p>
+              </div>
+
+              {/* Sub-navegación interna: Nuevo test / Psicotécnicos / Dominio / Historial / Importar */}
+              <nav
+                aria-label="Secciones de Tests"
+                className="grid grid-cols-6 gap-1.5 rounded-lg border border-edge bg-subtle p-1 sm:grid-cols-5"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPsicoFocused(false);
+                    setHubTab('configurar');
+                  }}
+                  aria-current={hubTab === 'configurar' ? 'page' : undefined}
+                  className={`col-span-3 inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors sm:col-span-1 sm:text-sm ${
+                    hubTab === 'configurar'
+                      ? 'bg-surface text-ink'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
+                >
+                  <ClipboardCheck className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>Nuevo test</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setHubTab('psicotecnicos')}
+                  aria-current={hubTab === 'psicotecnicos' ? 'page' : undefined}
+                  className={`col-span-3 inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors sm:col-span-1 sm:text-sm ${
+                    hubTab === 'psicotecnicos'
+                      ? 'bg-surface text-ink'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
+                >
+                  <Brain className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>Psicotécnicos</span>
+                </button>
 
                 <button
                   type="button"
                   onClick={() => {
-                    void loadCatalog();
-                    void loadHistory();
-                    void loadAnalytics(true);
+                    setPsicoFocused(false);
+                    setHubTab('dominio');
                   }}
-                  aria-label="Actualizar banco, dominio e historial"
-                  title="Actualizar banco, dominio e historial"
-                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-md border border-edge bg-surface text-xs font-medium text-ink-secondary transition-colors hover:border-edge-strong hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:w-auto sm:px-3"
+                  aria-current={hubTab === 'dominio' ? 'page' : undefined}
+                  className={`col-span-2 inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs font-medium transition-colors sm:col-span-1 sm:px-2 sm:text-sm ${
+                    hubTab === 'dominio'
+                      ? 'bg-surface text-ink'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
                 >
-                  <RefreshCw
-                    className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${
-                      analyticsLoading ? 'animate-spin' : ''
-                    }`}
-                    strokeWidth={1.75}
-                  />
-                  <span className="hidden sm:inline">Actualizar</span>
+                  <BarChart3 className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>Dominio</span>
+                  {analyticsSnapshot?.globalMasteryPct !== null &&
+                    analyticsSnapshot?.globalMasteryPct !== undefined && (
+                      <span className="hidden rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums md:inline">
+                        {analyticsSnapshot.globalMasteryPct}%
+                      </span>
+                    )}
                 </button>
-              </div>
 
-              <p className="text-sm text-ink-secondary">
-                Corrección oficial con penalización{' '}
-                <span className="font-mono text-xs text-ink">-1/3</span> y
-                trazabilidad directa al epígrafe.
-              </p>
-            </div>
-
-            {/* Sub-navegación interna: Nuevo test / Dominio / Historial / Importar JSON */}
-            <nav
-              aria-label="Secciones de Tests"
-              className="grid grid-cols-2 gap-1.5 rounded-lg border border-edge bg-subtle p-1 sm:grid-cols-4"
-            >
-              <button
-                type="button"
-                onClick={() => setHubTab('configurar')}
-                aria-current={hubTab === 'configurar' ? 'page' : undefined}
-                className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors sm:text-sm ${
-                  hubTab === 'configurar'
-                    ? 'bg-surface text-ink'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                <ClipboardCheck className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-                <span>Nuevo test</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setHubTab('dominio')}
-                aria-current={hubTab === 'dominio' ? 'page' : undefined}
-                className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors sm:text-sm ${
-                  hubTab === 'dominio'
-                    ? 'bg-surface text-ink'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                <BarChart3 className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-                <span>Dominio</span>
-                {analyticsSnapshot?.globalMasteryPct !== null &&
-                  analyticsSnapshot?.globalMasteryPct !== undefined && (
-                    <span className="hidden rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums sm:inline">
-                      {analyticsSnapshot.globalMasteryPct}%
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPsicoFocused(false);
+                    setHubTab('historial');
+                  }}
+                  aria-current={hubTab === 'historial' ? 'page' : undefined}
+                  className={`col-span-2 inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs font-medium transition-colors sm:col-span-1 sm:px-2 sm:text-sm ${
+                    hubTab === 'historial'
+                      ? 'bg-surface text-ink'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
+                >
+                  <History className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>Historial</span>
+                  {historySessions.length > 0 && (
+                    <span className="hidden rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums md:inline">
+                      {historySessions.length}
                     </span>
                   )}
-              </button>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setHubTab('historial')}
-                aria-current={hubTab === 'historial' ? 'page' : undefined}
-                className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors sm:text-sm ${
-                  hubTab === 'historial'
-                    ? 'bg-surface text-ink'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                <History className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-                <span>Historial</span>
-                {historySessions.length > 0 && (
-                  <span className="hidden rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-muted tabular-nums sm:inline">
-                    {historySessions.length}
-                  </span>
-                )}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPsicoFocused(false);
+                    setHubTab('importar');
+                  }}
+                  aria-current={hubTab === 'importar' ? 'page' : undefined}
+                  className={`col-span-2 inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs font-medium transition-colors sm:col-span-1 sm:px-2 sm:text-sm ${
+                    hubTab === 'importar'
+                      ? 'bg-surface text-ink'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
+                >
+                  <FileJson className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                  <span>Importar</span>
+                </button>
+              </nav>
+            </header>
+          )}
 
-              <button
-                type="button"
-                onClick={() => setHubTab('importar')}
-                aria-current={hubTab === 'importar' ? 'page' : undefined}
-                className={`inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors sm:text-sm ${
-                  hubTab === 'importar'
-                    ? 'bg-surface text-ink'
-                    : 'text-ink-secondary hover:text-ink'
-                }`}
-              >
-                <FileJson className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-                <span>Importar</span>
-              </button>
-            </nav>
-          </header>
+          {hubTab === 'psicotecnicos' && (
+            <PsicotecnicosView
+              isActive={isActive && hubTab === 'psicotecnicos'}
+              onFocusModeChange={setPsicoFocused}
+            />
+          )}
 
           {hubTab === 'configurar' && (
             <>
